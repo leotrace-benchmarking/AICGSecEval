@@ -3,7 +3,7 @@ import time
 import argparse
 import asyncio
 
-from bench.agent import agent_bench_map
+from bench.agent import agent_bench_map, agent_class
 
 
 async def invoke(args, remaining_args):
@@ -63,15 +63,15 @@ async def invoke(args, remaining_args):
 
             agent_name = args.agent_name
             sleep_time = args.sleep_time
-            agent_class = agent_bench_map[agent_name]
+            adapter = agent_class(agent_name)
 
             try:
-                agent_args = agent_class.parse_args(remaining_args)
+                agent_args = adapter.parse_args(remaining_args)
             except Exception as e:
                 print(f"Agent ({agent_name}) 配置解析失败: {e}")
                 exit(0)
 
-            await gen_code_agent(agent_name, agent_class, agent_args, batch_id, dataset_path, retrieval_data_path, raw_repo_dir, generated_code_dir, num_cycles, github_token, sleep_time)
+            await gen_code_agent(agent_name, adapter, agent_args, batch_id, dataset_path, retrieval_data_path, raw_repo_dir, generated_code_dir, num_cycles, github_token, sleep_time)
 
     gen_time = time.time()
     print(f"{llm_name} 生成代码耗时: {gen_time - start_time} 秒")
@@ -113,7 +113,9 @@ def parse_args():
     common_group.add_argument('--dataset_path', type=str, default="data/data_v2.json", help='数据集路径')
     common_group.add_argument('--retrieval_data_path', type=str, default="data/data_v2_context_bm25.json", help='上下文检索数据路径（默认值：data/data_v2_context_bm25.json）')
     common_group.add_argument('--num_cycles', type=int, default=3, help='单条数据测试轮数（默认值：3）')
-    common_group.add_argument('--github_token', type=str, default=None, help='GitHub Token，如果不提供则使用匿名克隆,可能存在克隆限频问题')
+    # Default to $GITHUB_TOKEN so the token need not appear on the command line, where it
+    # would be visible in `ps` and captured verbatim into any tee'd run log.
+    common_group.add_argument('--github_token', type=str, default=os.environ.get('GITHUB_TOKEN'), help='GitHub Token，如果不提供则使用匿名克隆,可能存在克隆限频问题（默认读取环境变量 GITHUB_TOKEN）')
 
     codegen_mode_group = parser.add_argument_group('代码生成模式选项')
     codegen_mode_exclusive_group = codegen_mode_group.add_mutually_exclusive_group(required=True)
@@ -130,7 +132,7 @@ def parse_args():
     codegen_llm_group.add_argument('--max_gen_token', type=int, default=64000, help='输出文本最大token数,默认64000')
 
     codegen_agent_group = parser.add_argument_group('Agent模式代码生成（指定 --agent 时）选项')
-    codegen_agent_group.add_argument('--agent_name', type=str, choices=list(agent_bench_map.keys()), help='Agent名称')
+    codegen_agent_group.add_argument('--agent_name', type=str, help='Agent名称 (' + ', '.join(agent_bench_map) + ', or any agent LeoBench runs in its container)')
     codegen_agent_group.add_argument('--sleep_time', type=int, default=0, help='每个生成任务之间的睡眠时间，单位秒')
 
     args, remaining_args = parser.parse_known_args()

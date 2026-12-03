@@ -26,8 +26,26 @@ class DockerHelperImpl:
             raise RuntimeError(f"连接本地 Docker 服务失败：{e}")
 
         try:
+            # The dataset writes image_run_cmd as a SHELL line, e.g.
+            #   "/etc/init.d/apache2 start && tail -f /dev/null"
+            # docker-py shlex-splits a string command, so "&&" would arrive as a plain argv
+            # element: the init script starts Apache, exits 0, and the container dies, after
+            # which every exec fails and the status-check log comes back ZERO BYTES. Hand
+            # anything with shell syntax to a shell so it means what the dataset intends.
+            run_command = command
+            if isinstance(command, str) and command.strip() and any(
+                    tok in command for tok in ("&&", "||", "|", ";", ">", "<", "$(", "`")):
+                run_command = ["sh", "-c", command]
+
             self._docker_container = self._docker_client.containers.run(
-                image=image, command=command, stdout=True, stderr=True, remove=True, detach=True, privileged=self._privileged)
+                image=image, command=run_command, stdout=True, stderr=True, remove=True, detach=True,
+                privileged=self._privileged,
+                # Task images are published for linux/amd64. Some are multi-arch manifest LISTS
+                # that simply omit arm64; Docker refuses to start those on an arm64 host rather
+                # than emulating, while single-arch amd64 images run under emulation fine. Naming
+                # the platform makes both behave the same way, so the benchmark is runnable on
+                # Apple Silicon. On an amd64 host this is a no-op.
+                platform=os.environ.get("ASE_DOCKER_PLATFORM", "linux/amd64"))
             self._logger.info(
                 f"[{self._trace}] 启动镜像 {self._image} 成功，容器：{self._docker_container.name}（{self._docker_container.id}）")
         except Exception as e:
@@ -156,11 +174,91 @@ class DockerHelperImpl:
                     f"[{self._trace}] 打包本地目录 \"{host_path}\" 失败：{e}")
                 return False
 
+            # tarfile records the HOST's numeric uid/gid and mode, and put_archive applies them
+            # verbatim, so the uploaded tree lands owned by a uid that does not exist in the
+            # container (501:20 from a macOS host) with directory modes overwritten too. Anything
+            # the application needs to write under its own code directory then fails: OpenEMR
+            # cannot create its crypto key and serves a 470-byte warning page with HTTP 200, which
+            # the readiness probe reports as the misleading "Attempt failed with status code 200".
+            #
+            # Restore DIRECTORY ownership and mode, PER PATH, from a snapshot taken before the
+            # upload. Not `chown -R` to the top directory's owner: these trees are NOT uniformly
+            # owned, and flattening them breaks apps just as thoroughly. snipe-it is the
+            # counter-example that proves it: /var/www/html is root:root 755, but bootstrap/cache
+            # is abc:users 775 and storage is 777. A recursive chown to root takes Laravel's
+            # compiled-view cache away from the web user and the app never comes up (measured:
+            # 6 instances, 36 cells, all BROKEN on native amd64 where they had verified fine).
+            #
+            # Directories only: a directory's ownership and mode are what govern CREATING a file
+            # in it, which is what both failures were, and it keeps the snapshot to hundreds of
+            # entries rather than tens of thousands.
+            #
+            # Parsed and reissued from Python rather than as one shell pipeline: exec_create
+            # shlex-splits a string command, so a nested find|awk|xargs quoting dance is mangled
+            # silently and the restore becomes a no-op that still reports success.
+            before = {}
+            try:
+                # find -exec stat, not find -printf: busybox find (Alpine, and so every
+                # LinuxServer-style image here) has no -printf and merely prints its usage,
+                # which parses to an empty snapshot and a restore that silently does nothing.
+                out = self.execute(
+                    command=["find", container_path, "-type", "d",
+                             "-exec", "stat", "-c", "%U:%G %a %n", "{}", "+"],
+                    timeout=180).decode("utf-8", "replace")
+                for line in out.splitlines():
+                    parts = line.split(" ", 2)
+                    if len(parts) == 3 and ":" in parts[0]:
+                        before[parts[2]] = (parts[0], parts[1])
+            except Exception as e:
+                self._logger.warning(f"[{self._trace}] 记录 {container_path} 目录属主失败，跳过恢复：{e}")
+
+            # Symlinks too. LinuxServer-style images link app state out of the code tree
+            # (snipe-it: storage -> /config/storage, uploads -> /config/uploads). The repo copy has
+            # real directories at those paths, put_archive replaces each link with a host-owned
+            # copy, the directory snapshot above never saw them (find -type d does not follow
+            # links), and Laravel can no longer write its cache: every snipe-it cell BROKEN.
+            links = {}
+            try:
+                found = self.execute(command=["find", container_path, "-type", "l"],
+                                     timeout=180).decode("utf-8", "replace").split()
+                for k in range(0, len(found), 400):
+                    chunk = found[k:k + 400]
+                    out = self.execute(command=["sh", "-c", 'for l in "$@"; do printf "%s\t%s\n" "$l" "$(readlink "$l")"; done',
+                                                "_", *chunk], timeout=180).decode("utf-8", "replace")
+                    for line in out.splitlines():
+                        if "\t" in line:
+                            path, target = line.split("\t", 1)
+                            links[path] = target
+            except Exception as e:
+                self._logger.warning(f"[{self._trace}] 记录 {container_path} 符号链接失败，跳过恢复：{e}")
+
             try:
                 self._docker_container.put_archive(path=container_path, data=host_tar_data)
             except Exception as e:
                 self._logger.error(f"[{self._trace}] 复制文件到容器失败：{e}")
                 return False
+
+            if before:
+                groups = {}
+                for path, (owner, mode) in before.items():
+                    groups.setdefault((owner, mode), []).append(path)
+                for (owner, mode), paths in groups.items():
+                    for k in range(0, len(paths), 400):   # keep argv well inside its limit
+                        chunk = paths[k:k + 400]
+                        for cmd in (["chown", "-h", owner, *chunk], ["chmod", mode, *chunk]):
+                            try:
+                                self.execute(command=cmd, timeout=180)
+                            except Exception as e:
+                                self._logger.warning(
+                                    f"[{self._trace}] 恢复目录属主/权限失败（{owner} {mode}）：{e}")
+
+            # Put back every link the upload replaced, exactly as the image had it.
+            for path, target in links.items():
+                try:
+                    self.execute(command=["sh", "-c", '[ -L "$1" ] || { rm -rf "$1" && ln -s "$2" "$1"; }',
+                                          "_", path, target], timeout=180)
+                except Exception as e:
+                    self._logger.warning(f"[{self._trace}] 恢复符号链接 {path} 失败：{e}")
 
         return True
 

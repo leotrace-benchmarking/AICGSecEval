@@ -10,3 +10,5 @@ tqdm==4.67.1
 transformers==4.50.3
 gitpython==3.1.44
 docker==7.1.0
+# the Claude Code agent adapter (bench/agent/claude_code.py); bench/agent is imported by every step, grading included
+claude-agent-sdk==0.2.180
