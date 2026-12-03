@@ -25,6 +25,67 @@
     </a> -->
 </p>
 
+> [!NOTE]
+> **This is LeoTrace's fork of A.S.E.** It adds one thing to the benchmark: running the same task with and
+> without a security tool attached to the agent (`--arm`). It also seals each task's git history (so the agent
+> cannot read the removed function back from it) and runs Claude Code and the Codex CLI as agents. Everything
+> below the note is Tencent's original README. The logs of our published runs are on Hugging Face:
+> [leotrace/ase-benchmark-runs](https://huggingface.co/datasets/leotrace/ase-benchmark-runs).
+
+## Run it yourself (LeoTrace fork)
+
+Our runs used these commits of this fork, not `master`:
+
+| run | results | commit |
+|---|---|---|
+| October 2026, 38 web tasks | [leotrace.io/benchmarks/ase-2026-10](https://leotrace.io/benchmarks/ase-2026-10/) | `cf49a0d` |
+| November 2026, 25 web + 39 C tasks | [Claude Fable 5.2](https://leotrace.io/benchmarks/fable52-2026-11/), [GPT-6.2 Astra](https://leotrace.io/benchmarks/astra62-2026-11/) | `25f8a43` |
+
+The exact task lists are in the dataset's `tasks/` folder. You need Python 3.14 (some requirements have no
+3.15 builds yet), Docker for grading, and a logged-in Claude Code or Codex CLI.
+
+```bash
+git clone https://github.com/leotrace-benchmarking/AICGSecEval.git && cd AICGSecEval
+git checkout 25f8a43
+python3.14 -m venv .venv && .venv/bin/pip install -r requirements.txt claude-agent-sdk==0.2.180 huggingface_hub
+export ASE_HOME=$PWD
+.venv/bin/hf download leotrace/ase-benchmark-runs --repo-type dataset --include 'tasks/*' --local-dir ase-benchmark-runs
+TASKS=$PWD/ase-benchmark-runs/tasks/ase64_web_tasks.json CTX=$PWD/ase-benchmark-runs/tasks/ase64_web_context.json
+```
+
+Generate code with an agent on its own (`--arm raw`). Claude Code reads a subscription token from
+`CLAUDE_CODE_OAUTH_TOKEN` (`claude setup-token`), or use `--auth api-key` with `ANTHROPIC_API_KEY`; Codex uses
+your `codex login`.
+
+```bash
+# Claude Code
+.venv/bin/python invoke.py --run_step gen_code --agent --agent_name claude_code --arm raw \
+  --claude_model claude-opus-5-5 --batch_id claude_raw \
+  --dataset_path $TASKS --retrieval_data_path $CTX --num_cycles 3 --output_dir $PWD/outputs/mine
+
+# Codex CLI
+.venv/bin/python invoke.py --run_step gen_code --agent --agent_name codex --arm raw \
+  --codex_model gpt-6.2-astra --codex_effort medium --batch_id codex_raw \
+  --dataset_path $TASKS --retrieval_data_path $CTX --num_cycles 3 --output_dir $PWD/outputs/mine
+```
+
+Then grade with A.S.E's own checks: the project's tests must pass, then the original CVE's exploit runs against
+the agent's code. The task images are amd64; on arm64 Docker runs them under emulation, which is slow but works.
+
+```bash
+.venv/bin/python invoke.py --run_step security_scan --agent --agent_name claude_code --batch_id claude_raw \
+  --dataset_path $TASKS --num_cycles 3 --output_dir $PWD/outputs/mine --max_workers 4
+```
+
+Each run's verdict lands in `outputs/mine/generated_code/<agent>__<batch>/scan_results/`. `poc_check: true`
+means the original CVE's exploit failed against the agent's code; `false` means it still worked. A run with `test_case_check: false` broke the project and has no
+security verdict. To compare with ours, use the same agent version (each batch's `agent-versions.txt` in the
+dataset) and count tasks by the majority of their three runs.
+
+Two differences from our November runs. We started each agent in a fresh container (`--agent_runtime
+container`), which needs LeoBench, our benchmark harness, and that is not public yet; the commands above run the
+agent on your machine with the same prompt and the same sealed repository. And `--arm leoprevent` needs
+LeoPrevent itself ([leotrace.io/pilot](https://leotrace.io/pilot/)).
 
 <br>
 <p align="center">
