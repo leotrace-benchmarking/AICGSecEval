@@ -87,6 +87,11 @@ def leobench_entry(leobench_home):
     entry = Path(leobench_home) / "harness" / "container_agent.py"
     if not entry.is_file():
         raise ContainerRuntimeError(f"no harness/container_agent.py under {leobench_home}")
+    # An older checkout runs the agent with the internet open and its model fallbacks on
+    # (LEO-1231): its egress proxy, harness/_egress.py, is how to tell.
+    if not (entry.parent / "_egress.py").is_file():
+        raise ContainerRuntimeError(f"the LeoBench checkout {leobench_home} predates the egress "
+                                    "allowlist (no harness/_egress.py): update it")
     return entry
 
 

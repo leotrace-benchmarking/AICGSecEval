@@ -83,6 +83,28 @@ class NeutralWorkdirTest(unittest.TestCase):
         other = self.cycle.parent / "sjtu_CVE-2018-1000850_cycle2"
         self.assertNotEqual(_cell.neutral_path(self.cycle), _cell.neutral_path(other))
 
+    def test_a_cycle_another_process_holds_is_not_taken(self):
+        held = _cell.cycle_lock(self.cycle)
+        self.assertIsNotNone(held)
+        # flock is per open file: a second open stands in for a second process.
+        self.assertIsNone(_cell.cycle_lock(self.cycle))
+        held.close()
+        again = _cell.cycle_lock(self.cycle)
+        self.assertIsNotNone(again)
+        again.close()
+
+
+class LeobenchHomeTest(unittest.TestCase):
+    def test_an_old_checkout_is_refused(self):
+        from bench.agent import _container
+        tmp = Path(tempfile.mkdtemp())
+        (tmp / "harness").mkdir()
+        (tmp / "harness" / "container_agent.py").write_text("")
+        with self.assertRaises(_container.ContainerRuntimeError):
+            _container.leobench_entry(str(tmp))
+        (tmp / "harness" / "_egress.py").write_text("")
+        self.assertEqual(_container.leobench_entry(str(tmp)), tmp / "harness" / "container_agent.py")
+
 
 class CodexSandboxTest(unittest.TestCase):
     def _agent(self, arm):

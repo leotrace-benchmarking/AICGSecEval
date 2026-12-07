@@ -74,6 +74,23 @@ def neutral_path(repo_dir):
     return root / f"ws-{digest}"
 
 
+def cycle_lock(repo_dir):
+    """Hold this cycle for this process: an open, flock'ed file, or None when another process
+    holds it. Without it a second process starting the same cycle would take the first one's
+    live neutral dir for a leftover and delete it. Keep the returned file open until the cycle
+    is done; closing it (or the process ending) releases the lock."""
+    import fcntl
+    path = neutral_path(repo_dir).with_name(neutral_path(repo_dir).name + ".lock")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    f = open(path, "w")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        return None
+    return f
+
+
 def _move(src, dst):
     try:
         os.rename(src, dst)

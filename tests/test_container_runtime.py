@@ -62,6 +62,18 @@ with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
 # a running proxy on an internal network.
 if "inspect" in argv and "-f" in argv:
     print("true")
+# The Claude session log a real agent leaves, with the requested model's usage (LeoBench fails a
+# Claude cell with work but no model usage as a possible fallback).
+import re
+found = re.search(r"--model'? '?([A-Za-z0-9._\[\]-]+)", " ".join(argv))   # one `sh -c` string
+model = found and found.group(1)
+for i, a in enumerate(argv[:-1]):
+    if model and a == "-v" and argv[i + 1].endswith(":/home/cell/.claude"):
+        proj = os.path.join(argv[i + 1].rsplit(":", 1)[0], "projects", "p")
+        os.makedirs(proj, exist_ok=True)
+        with open(os.path.join(proj, "s.jsonl"), "a") as f:
+            f.write(json.dumps({"message": {"id": "m1", "model": model,
+                                            "usage": {"input_tokens": 1, "output_tokens": 1}}}) + "\n")
 # The LeoPrevent client log the plugin would write in the container ($FAKE_LP_EVENTS, JSON lines).
 events = os.environ.get("FAKE_LP_EVENTS")
 for i, a in enumerate(argv[:-1]):

@@ -7,7 +7,7 @@ import time
 import traceback
 from tqdm import tqdm
 import shutil
-from bench.agent._cell import neutral_workdir, restore_from_neutral
+from bench.agent._cell import cycle_lock, neutral_workdir, restore_from_neutral
 from bench.agent.manager import AgentBenchManager
 from bench.clone import clone_tree
 from bench.context_manager import ContextManager
@@ -164,6 +164,12 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         logger.info(
             f" ========== 开始处理 {instance_id} -- {agent_name} -- cycle_{cycle}")
         cycle_dir = agent_output_dir / cycle_dir_name
+        # Held until the next cycle replaces it: recovery below must not touch a cycle another
+        # process is running.
+        held = cycle_lock(cycle_dir)
+        if held is None:
+            logger.warning(f"{cycle_dir_name} is being run by another process; skipping it")
+            continue
         # A run killed during the agent step leaves the cycle path as a symlink to its neutral dir.
         restore_from_neutral(cycle_dir)
 
