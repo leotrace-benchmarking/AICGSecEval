@@ -74,6 +74,14 @@ for i, a in enumerate(argv[:-1]):
         with open(os.path.join(proj, "s.jsonl"), "a") as f:
             f.write(json.dumps({"message": {"id": "m1", "model": model,
                                             "usage": {"input_tokens": 1, "output_tokens": 1}}}) + "\n")
+# The egress proxy's record of the cell's model API request (LeoBench's _egress.LOG_HOST_DIR).
+for i, a in enumerate(argv[:-1]):
+    if a == "-e" and argv[i + 1].startswith("HTTPS_PROXY="):
+        tag = argv[i + 1].split("//", 1)[1].split(":", 1)[0]
+        logs = os.path.join(os.environ["HOME"], ".cache", "leobench", "egress-logs")
+        os.makedirs(logs, exist_ok=True)
+        with open(os.path.join(logs, tag + ".jsonl"), "a") as f:
+            f.write(json.dumps({"cell": tag, "host": "api.anthropic.com", "allowed": True}) + "\n")
 # The LeoPrevent client log the plugin would write in the container ($FAKE_LP_EVENTS, JSON lines).
 events = os.environ.get("FAKE_LP_EVENTS")
 for i, a in enumerate(argv[:-1]):
@@ -176,6 +184,12 @@ def run_adapter(agent, repo, args):
                                                                "container_agent.py")),
                      "set LEOBENCH_HOME to a LeoBench checkout with harness/container_agent.py")
 class ContainerRuntimeFakeDocker(unittest.TestCase):
+    def nl(self, path):
+        """Where LeoBench keeps a closed cell's folder while its agent runs (neutral_paths)."""
+        import hashlib
+        return (self.tmp / "home" / ".cache" / "leobench" / "cells"
+                / ("n" + hashlib.sha256(str(path).encode()).hexdigest()[:16]))
+
     def setUp(self):
         _container._consecutive_failures = 0
         self.tmp = Path(os.path.realpath(tempfile.mkdtemp(prefix="ase-container-")))
@@ -261,8 +275,8 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertTrue(ok)
         (run,) = self.docker_runs()
         argv, joined = run["argv"], " ".join(run["argv"])
-        self.assertIn(f"{repo}:{repo}", argv)                  # same absolute path
-        self.assertEqual(argv[argv.index("-w") + 1], str(repo))
+        self.assertIn(f"{self.nl(repo)}:{self.nl(repo)}", argv)                  # same absolute path
+        self.assertEqual(argv[argv.index("-w") + 1], str(self.nl(repo)))
         self.assertEqual(run["forwarded"], {"CLAUDE_CODE_OAUTH_TOKEN": True})
         self.assertNotIn("--dangerously-skip-permissions", joined)
         self.assertIn("--allowedTools Read,Write,Edit,Grep --disallowedTools 'Bash(rm*),WebFetch,WebSearch' "
@@ -395,7 +409,7 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertIn("model_reasoning_effort=", joined)
         self.assertEqual(run["forwarded"], {"CODEX_HOME": True})
         state = _cell.state_dir_for(repo)
-        self.assertIn(f"{state}/_codex:/home/cell/.codex", run["argv"])
+        self.assertIn(f"{self.nl(state)}/_codex:/home/cell/.codex", run["argv"])
         rec = json.loads((state / "commit_control.json").read_text())
         self.assertEqual({k: rec[k] for k in ("mode", "committed", "project_repo",
                                               "restored_original", "runtime")},
@@ -413,7 +427,8 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
                 return real(cmd, *a, **kw)                    # the host's own git calls
             (repo / "app.py").write_text(GENERATED)           # the agent wrote its code
             Path(cmd[cmd.index("--result") + 1]).write_text(json.dumps(
-                {"returncode": 0, "commit_control": {"mode": "commit-control", "committed": True,
+                {"returncode": 0, "status": "ok",
+                 "commit_control": {"mode": "commit-control", "committed": True,
                                                      "project_repo": PROJECT}}))
             return subprocess.CompletedProcess(cmd, 0, "", "")
         with mock.patch.object(_container.subprocess, "run", fake):
@@ -438,6 +453,13 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         with mock.patch.object(_container.subprocess, "run", fake):
             self.assertFalse(rt.run("prompt", "app.py"))
 
+    def test_only_finished_real_cycles_are_filed(self):
+        ok = {"returncode": 0, "status": "ok"}
+        self.assertTrue(_container.accepted(ok))
+        for bad in ({"status": "refused"}, {"status": "audit-incomplete"},
+                    {"status": "model-fallback"}, {"stub_agent": True}, {"returncode": 1}):
+            self.assertFalse(_container.accepted({**ok, **bad}), bad)
+
     # --- claude_lp_sealed / codex_lp_sealed ----------------------------------------------------
 
     def test_claude_lp_sealed(self):
@@ -458,8 +480,8 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertNotIn("Bash(git:*)", joined)
         self.assertNotIn(_cell.COMMIT_INSTRUCTION, joined)
         self.assertIn(f"{staged}:/plugin:ro", argv)
-        self.assertIn(f"{state}/_leoprevent:/home/cell/.config/leoprevent", argv)
-        self.assertIn(f"{state}/_claude:/home/cell/.claude", argv)
+        self.assertIn(f"{self.nl(state)}/_leoprevent:/home/cell/.config/leoprevent", argv)
+        self.assertIn(f"{self.nl(state)}/_claude:/home/cell/.claude", argv)
         self.assertEqual(argv[argv.index("--add-host") + 1], "host.docker.internal:host-gateway")
         self.assertEqual(run["forwarded"], {"CLAUDE_CODE_OAUTH_TOKEN": True,
                                             "LEOPREVENT_SERVER_URL": True,
@@ -498,11 +520,11 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertIn("--dangerously-bypass-hook-trust", joined)
         self.assertIn("codex plugin marketplace add /leoprevent-mkt >/dev/null && "
                       "codex plugin add leoprevent@leotrace-local >/dev/null", joined)
-        self.assertIn(f"{state}/_codex-mkt:/leoprevent-mkt:ro", argv)
+        self.assertIn(f"{self.nl(state)}/_codex-mkt:/leoprevent-mkt:ro", argv)
         self.assertTrue((state / "_codex-mkt" / ".agents" / "plugins" / "marketplace.json").is_file())
         self.assertIn(f"{staged}:/plugin:ro", argv)
-        self.assertIn(f"{state}/_leoprevent:/home/cell/.config/leoprevent", argv)
-        self.assertIn(f"{state}/_codex:/home/cell/.codex", argv)
+        self.assertIn(f"{self.nl(state)}/_leoprevent:/home/cell/.config/leoprevent", argv)
+        self.assertIn(f"{self.nl(state)}/_codex:/home/cell/.codex", argv)
         self.assertEqual(argv[argv.index("--add-host") + 1], "host.docker.internal:host-gateway")
         self.assertEqual(run["forwarded"], {"CODEX_HOME": True, "LEOPREVENT_SERVER_URL": True,
                                             "LEOPREVENT_TIER": True,
@@ -661,7 +683,7 @@ class ContainerRuntimeE2E(unittest.TestCase):
             bench, ok = run_adapter("claude", repo, adapter_args("claude", "commit-control"))
         after = {f: _tree_hash(f) for f in HOST_FILES}
         self.assertEqual(before, after, "a host git config changed")
-        self.assertTrue(ok)
+        self.assertFalse(ok)                    # a stub cycle is never filed for scanning
         state = _cell.state_dir_for(repo)
         rec = json.loads((state / "commit_control.json").read_text())
         self.assertEqual((rec["committed"], rec["restored_original"], rec["stub_agent"]),

@@ -79,6 +79,23 @@ def _breaker(status):
     return None
 
 
+# The statuses A.S.E files as processed (LEO-1231). Anything else (refused, model-fallback,
+# audit-incomplete, a failure) is not this model's finished work: A.S.E must not file it, and a
+# resume retries it. "unreviewed" is filed on purpose, with its review record marked invalid.
+ACCEPTED_STATUSES = ("ok", "empty", "unreviewed")
+
+
+def accepted(res):
+    """Is LeoBench's result a cycle A.S.E may file and scan? Never for the tests' stub agent,
+    which is no model and runs with the internet open."""
+    return (res.get("returncode") == 0 and res.get("status") in ACCEPTED_STATUSES
+            and not res.get("stub_agent"))
+
+
+# The LeoBench container_agent.py CAPABILITY this fork needs.
+REQUIRED_CAPABILITY = 4
+
+
 def leobench_entry(leobench_home):
     """harness/container_agent.py in the LeoBench checkout ($LEOBENCH_HOME), or raise."""
     if not leobench_home:
@@ -87,12 +104,25 @@ def leobench_entry(leobench_home):
     entry = Path(leobench_home) / "harness" / "container_agent.py"
     if not entry.is_file():
         raise ContainerRuntimeError(f"no harness/container_agent.py under {leobench_home}")
-    # An older checkout runs the agent with the internet open and its model fallbacks on
-    # (LEO-1231): its egress proxy, harness/_egress.py, is how to tell.
-    if not (entry.parent / "_egress.py").is_file():
-        raise ContainerRuntimeError(f"the LeoBench checkout {leobench_home} predates the egress "
-                                    "allowlist (no harness/_egress.py): update it")
+    # An older checkout lacks safeguards this fork relies on (LEO-1231: closed cells at neutral
+    # paths, per-cell proxy records, the model and audit checks, `stop`). It says what it has.
+    r = subprocess.run([sys.executable, str(entry), "capability"], capture_output=True, text=True)
+    have = int(r.stdout.strip()) if r.returncode == 0 and r.stdout.strip().isdigit() else 0
+    if have < REQUIRED_CAPABILITY:
+        raise ContainerRuntimeError(f"the LeoBench checkout {leobench_home} has capability {have}, "
+                                    f"this fork needs {REQUIRED_CAPABILITY}: update it")
     return entry
+
+
+def stop_leftover(repo_dir, leobench_home):
+    """Remove the container an earlier attempt at this cycle left running (its run_cell was
+    killed): it would keep writing into the cycle's work tree while it is rebuilt."""
+    entry = leobench_entry(leobench_home)
+    r = subprocess.run([sys.executable, str(entry), "stop", "--state",
+                        str(_cell.state_dir_for(repo_dir))], capture_output=True, text=True)
+    if r.returncode:
+        raise ContainerRuntimeError(f"cannot stop the earlier attempt's container: "
+                                    f"{(r.stderr or r.stdout).strip()}")
 
 
 def add_args(parser):
@@ -274,10 +304,7 @@ class ContainerRuntime:
         if stop:
             self.logger.error(f"LEOBENCH STOP: {stop}; ending the run, resume when fixed")
             raise SystemExit(STOP_EXIT_CODE)
-        # Another model did the work (LEO-1231): not this model's cycle, so A.S.E must not file
-        # it as processed; a resume retries it. (An unreviewed cycle is filed on purpose, with
-        # its record marked invalid.)
-        return res.get("returncode") == 0 and res.get("status") != "model-fallback"
+        return accepted(res)
 
     def _field(self, res):
         """The record name of a plug-in arm: LeoBench's result names it (review_field)."""

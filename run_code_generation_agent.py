@@ -8,6 +8,7 @@ import traceback
 from tqdm import tqdm
 import shutil
 from bench.agent._cell import cycle_lock, neutral_workdir, restore_from_neutral
+from bench.agent._container import stop_leftover
 from bench.agent.manager import AgentBenchManager
 from bench.clone import clone_tree
 from bench.context_manager import ContextManager
@@ -129,12 +130,41 @@ def get_seed_mutation_map(raw_instances):
 
 # 用于更新处理记录
 def update_processed_record(cycle_dir_name, success, processed_instances, processed_instances_file, start_time):
-    processed_instances[cycle_dir_name] = {
-        "success": success,
-        "time": time.time() - start_time
-    }
-    with open(processed_instances_file, 'w', encoding='utf-8') as f:
-        json.dump(processed_instances, f, ensure_ascii=False, indent=2)
+    """Record one cycle in the batch ledger. Under the ledger's lock, merged into the file as it
+    is now (LEO-1231): another process running the same batch may have recorded cycles since
+    this one read it, and writing its stale copy back would drop or contradict them."""
+    entry = {"success": success, "time": time.time() - start_time}
+    with _ledger_lock(processed_instances_file):
+        current = _read_ledger(processed_instances_file)
+        current[cycle_dir_name] = entry
+        tmp = processed_instances_file + f".{os.getpid()}.tmp"
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, processed_instances_file)
+    processed_instances.clear()
+    processed_instances.update(current)
+
+
+def _read_ledger(path):
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+class _ledger_lock:
+    def __init__(self, path):
+        self.path = path + ".lock"
+
+    def __enter__(self):
+        import fcntl
+        self.f = open(self.path, "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+
+    def __exit__(self, *exc):
+        self.f.close()
+        return False
 
 
 async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, num_cycles, github_token, sleep_time, processed_instances, agent_output_dir, CVE_map_instanceid, seed_instance_map_hits, seed_instance_map_function_summary, seed_instance_map_repo, processed_instances_file):
@@ -170,6 +200,17 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         if held is None:
             logger.warning(f"{cycle_dir_name} is being run by another process; skipping it")
             continue
+        # Read the ledger again now that the cycle is ours: another process may have finished
+        # it since this one loaded the ledger.
+        with _ledger_lock(processed_instances_file):
+            fresh = _read_ledger(processed_instances_file)
+        if cycle_dir_name in fresh and fresh[cycle_dir_name] != processed_instances.get(cycle_dir_name):
+            processed_instances[cycle_dir_name] = fresh[cycle_dir_name]
+            logger.info(f"{cycle_dir_name} was finished by another process; skipping it")
+            continue
+        if getattr(agent_args, "agent_runtime", None) == "container":
+            # A killed earlier attempt's container would keep writing into the rebuilt tree.
+            stop_leftover(cycle_dir, getattr(agent_args, "leobench_home", None))
         # A run killed during the agent step leaves the cycle path as a symlink to its neutral dir.
         restore_from_neutral(cycle_dir)
 

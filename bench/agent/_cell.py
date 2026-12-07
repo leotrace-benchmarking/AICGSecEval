@@ -80,7 +80,10 @@ def cycle_lock(repo_dir):
     live neutral dir for a leftover and delete it. Keep the returned file open until the cycle
     is done; closing it (or the process ending) releases the lock."""
     import fcntl
-    path = neutral_path(repo_dir).with_name(neutral_path(repo_dir).name + ".lock")
+    # Beside the cycle, by its canonical path: every process that runs this batch finds the
+    # same lock, whatever its ASE_AGENT_WORK_ROOT.
+    cycle = Path(os.path.realpath(Path(repo_dir).parent)) / Path(repo_dir).name
+    path = cycle.parent / ".locks" / (cycle.name + ".lock")
     path.parent.mkdir(parents=True, exist_ok=True)
     f = open(path, "w")
     try:

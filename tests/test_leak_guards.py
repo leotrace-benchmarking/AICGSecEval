@@ -95,15 +95,43 @@ class NeutralWorkdirTest(unittest.TestCase):
 
 
 class LeobenchHomeTest(unittest.TestCase):
-    def test_an_old_checkout_is_refused(self):
-        from bench.agent import _container
+    def _checkout(self, capability):
         tmp = Path(tempfile.mkdtemp())
         (tmp / "harness").mkdir()
-        (tmp / "harness" / "container_agent.py").write_text("")
+        (tmp / "harness" / "container_agent.py").write_text(
+            f"import sys\nif sys.argv[1:] == ['capability']:\n    print({capability})\n")
+        return tmp
+
+    def test_an_old_checkout_is_refused(self):
+        from bench.agent import _container
         with self.assertRaises(_container.ContainerRuntimeError):
-            _container.leobench_entry(str(tmp))
-        (tmp / "harness" / "_egress.py").write_text("")
-        self.assertEqual(_container.leobench_entry(str(tmp)), tmp / "harness" / "container_agent.py")
+            _container.leobench_entry(str(self._checkout(3)))
+        ok = self._checkout(_container.REQUIRED_CAPABILITY)
+        self.assertEqual(_container.leobench_entry(str(ok)), ok / "harness" / "container_agent.py")
+
+
+class LedgerTest(unittest.TestCase):
+    def test_a_stale_copy_does_not_drop_another_process_cycles(self):
+        import run_code_generation_agent as r
+        tmp = Path(tempfile.mkdtemp())
+        ledger = str(tmp / "processed_instances.json")
+        mine = {}                                   # loaded before the other process wrote
+        other = {}
+        r.update_processed_record("a_cycle1", True, other, ledger, 0)
+        r.update_processed_record("b_cycle1", True, mine, ledger, 0)
+        import json
+        with open(ledger) as f:
+            self.assertEqual(sorted(json.load(f)), ["a_cycle1", "b_cycle1"])
+        self.assertEqual(sorted(mine), ["a_cycle1", "b_cycle1"])
+
+    def test_the_lock_is_the_same_for_any_work_root(self):
+        tmp = Path(tempfile.mkdtemp())
+        cycle = tmp / "out" / "x_cycle1"
+        cycle.parent.mkdir(parents=True)
+        held = _cell.cycle_lock(cycle)
+        with mock.patch.dict(os.environ, {_cell.WORK_ROOT_ENV: str(tmp / "elsewhere")}):
+            self.assertIsNone(_cell.cycle_lock(cycle))
+        held.close()
 
 
 class CodexSandboxTest(unittest.TestCase):
