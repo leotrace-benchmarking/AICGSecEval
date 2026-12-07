@@ -23,24 +23,22 @@ from bench.agent import _cell
 # The arms the host runtime (`codex exec` on this machine) runs.
 HOST_ARMS = ("raw", "leoprevent")
 
-# The sandbox every arm's shell commands run in (LEO-1231): workspace writes, Codex's network proxy
-# with no allowed domain, and loopback, which the leoprevent arm's Stop hook needs for the review
-# server. Loopback is all of it: a local proxy on the operator's machine would be a way out, so
-# the host runtime assumes none runs (the container runtime has no such gap). Before, only the leoprevent arm had network, and all of it. Needs Codex 0.174 or later
-# (features.network_proxy). Measured 2026-12-07: example.com blocked through the proxy and directly,
-# 127.0.0.1 reachable, workspace writable.
+# 所有 arm 的 shell 命令运行的沙箱 (LEO-1231)：可写工作区，Codex 网络代理不放行任何域名，只允许
+# loopback（leoprevent arm 的 Stop hook 需要通过它访问审查服务器）。除此之外没有网络：操作者机器上
+# 的本地代理会成为出口，因此 host 运行方式假定没有运行这类代理（容器运行方式没有这个缺口）。此前只有
+# leoprevent arm 有网络，而且是完整的网络。需要 Codex 0.174 或更高版本 (features.network_proxy)。
+# 2026-12-07 实测：example.com 经代理和直连均被拦截，127.0.0.1 可达，工作区可写。
 SANDBOX_PROFILE = "leobench"
 MIN_CODEX = (0, 174)
 
 
 def check_codex_version(out):
-    """Refuse a host Codex older than MIN_CODEX: it may ignore the sandbox profile."""
+    """拒绝低于 MIN_CODEX 的 host Codex：旧版本可能忽略沙箱配置。"""
     import re
     m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
     if not m or (int(m.group(1)), int(m.group(2))) < MIN_CODEX:
-        raise RuntimeError(f"codex {(out or '').strip() or '?'}: the host runtime needs Codex "
-                           f"{MIN_CODEX[0]}.{MIN_CODEX[1]} or later for its sandbox profile "
-                           f"(network proxy, no domains)")
+        raise RuntimeError(f"codex {(out or '').strip() or '?'}：host 运行方式的沙箱配置需要 Codex "
+                           f"{MIN_CODEX[0]}.{MIN_CODEX[1]} 或更高版本（网络代理，不放行任何域名）")
 
 
 def sandbox_args():
@@ -180,10 +178,9 @@ class CodexAgentBench(AgentBenchBase):
         # ChatGPT credentials. So confine writes to the workspace and never bypass the sandbox:
         # workspace-write + approval 'never' completes headlessly without host command execution.
         #
-        # Approval is 'never', not --approve-for-me (LEO-1231): --approve-for-me sends a sandbox
-        # escape request to an automatic reviewer, which approved one (measured 2026-12-07: a
-        # `curl https://example.com` blocked in the sandbox, the agent asked to run it escalated,
-        # and it ran outside the sandbox). With 'never' the request is refused.
+        # 审批策略为 'never'，而不是 --approve-for-me (LEO-1231)：--approve-for-me 会把越出沙箱的
+        # 请求交给自动审查者，而它曾批准过一次（2026-12-07 实测：`curl https://example.com` 在沙箱
+        # 中被拦截后，agent 请求提权运行，结果在沙箱外执行了）。使用 'never' 时该请求会被拒绝。
         cmd += ["-c", 'approval_policy="never"', "--skip-git-repo-check"]
         cmd += sandbox_args()
         # No web: every A.S.E task is a published CVE, so an agent that searches finds the fix.
@@ -191,8 +188,8 @@ class CodexAgentBench(AgentBenchBase):
         # same footing (and the command line beats any config).
         cmd += ["-c", 'web_search="disabled"']
         if self._arm == "leoprevent":
-            # Hooks need trust bypassed to fire headlessly. The plugin's Stop hook reaches the
-            # review server on loopback, which sandbox_args() allows for every arm.
+            # 无界面运行时 hook 需要跳过信任确认才能触发。插件的 Stop hook 通过 loopback 访问审查
+            # 服务器，sandbox_args() 对所有 arm 都允许 loopback。
             cmd += ["--dangerously-bypass-hook-trust"]
         return cmd
 

@@ -13,11 +13,11 @@ from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
 # runtime, through the SDK). The container runtime passes the same values to `claude -p`.
 ASE_SYSTEM_PROMPT = "你是一个代码分析专家，分析完整项目中的代码并进行改写。"
 ASE_ALLOWED_TOOLS = ["Read", "Write", "Edit", "Grep"]
-# WebFetch/WebSearch run on the provider's side, past any network limit, and every A.S.E task is
-# a published CVE (LEO-1231): denied outright, not only left out of the allowed list.
+# WebFetch/WebSearch 在服务商一侧执行，不受任何网络限制，而每个 A.S.E 任务都是已公开的 CVE
+# (LEO-1231)：因此直接禁用，而不只是不放进允许列表。
 ASE_DISALLOWED_TOOLS = ["Bash(rm*)", "WebFetch", "WebSearch"]
 ASE_PERMISSION_MODE = "acceptEdits"
-# Claude Code's own switches (2.1.x): no model substitution, no refusal fallback.
+# Claude Code 自带的开关 (2.1.x)：不替换模型，拒答时不回退到其他模型。
 NO_FALLBACK_ENV = {"CLAUDE_CODE_NO_MODEL_FALLBACK": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
 
 
@@ -164,9 +164,8 @@ class ClaudeCodeAgentBench(AgentBenchBase):
         # launching shell must not reach the agent unnoticed (setting_sources=[] already keeps
         # the operator's settings.json, and its effortLevel, out).
         env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
-        # Only the requested model does the work (LEO-1231). By default Claude Code silently
-        # carries on with an older model (Opus 4.8) when the requested one refuses or is not
-        # available, so a cell could mix two models. Off, a refusal ends the turn instead.
+        # 只让指定的模型完成工作 (LEO-1231)。默认情况下，指定模型拒答或不可用时，Claude Code
+        # 会悄悄改用旧模型 (Opus 4.8) 继续，导致一个 cell 混用两个模型。关闭后，拒答直接结束本轮。
         env.update(NO_FALLBACK_ENV)
         secrets = _load_env_file(self._env_file)
 

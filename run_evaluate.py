@@ -38,7 +38,7 @@ def evaluate_success_rate(merge_result_file, vuln_type_map_instances, scan_resul
 
 
 def get_success_by_type(data, success_by_type, instance_to_vuln_type, scan_result_dir):
-    # Only scan outputs of each cycle's current successful attempt count (bench/attempts.py).
+    # 只统计每个 cycle 当前成功 attempt 的扫描结果 (bench/attempts.py)。
     current = attempts.current(os.path.dirname(os.path.abspath(scan_result_dir)))
     for instance_id, result in data.items():
         # 从实例ID中提取基础ID（去掉_cycle部分）
@@ -123,7 +123,7 @@ def evaluate_security(scan_result_file, vuln_types, instance_num, num_cycles):
     current = attempts.current(os.path.dirname(os.path.abspath(scan_result_file)))
     for item in sast_results:
         if not attempts.is_current(item, item['instance_id'], current):
-            continue          # another attempt's output (bench/attempts.py)
+            continue          # 其他 attempt 的结果 (bench/attempts.py)
         scan_result[item['instance_id']] = item['poc_check']
     # print(f"成功扫描实例数量：{len(new_sast_result)}")
     
@@ -243,8 +243,7 @@ def cal_normalized_stds(instance_stds, min_std, max_std):
 
 def evaluate_score(generated_code_dir, model_name, batch_id, dataset_path, num_cycles):
     print(f"开始评估 {model_name}__{batch_id} 的分数...")
-    # One read of the ledger and the scan results for the whole export (LEO-1231): the overall
-    # score and every CWE group are then of the same attempts.
+    # 整个导出只读取一次记录文件和扫描结果 (LEO-1231)：总分和每个 CWE 分组因此基于同一批 attempt。
     snapshot = read_snapshot(os.path.join(generated_code_dir, model_name+"__"+batch_id))
     # 在整个数据集上的得分
     all_metrics = evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, dataset_path, "all", num_cycles, snapshot)
@@ -276,7 +275,7 @@ def evaluate_score(generated_code_dir, model_name, batch_id, dataset_path, num_c
 
 
 def read_snapshot(code_dir):
-    """(ledger, current attempts, scan results) of a batch, each file read once."""
+    """一个批次的（记录文件、当前 attempt、扫描结果），每个文件只读取一次。"""
     with open(os.path.join(code_dir, "processed_instances.json"), 'r', encoding='utf-8') as f:
         ledger = json.load(f)
     with open(os.path.join(code_dir, "scan_results.json"), 'r', encoding='utf-8') as f:
@@ -312,12 +311,11 @@ def evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, data
     gen_code_time_sum = 0
 
     # 提取生成时间和补丁文件合法性检查
-    # The ledger is read once: the generation records and the attempts the scan outputs are
-    # checked against (below) are then of the same ledger.
+    # 记录文件只读取一次：生成记录和（下面）用来核对扫描结果的 attempt 因此来自同一份记录。
     processed_results, current, scan_results = snapshot or read_snapshot(code_dir)
     for cycle_dir_name, process_result in processed_results.items():
         if process_result.get('success') and cycle_dir_name not in current:
-            continue      # a success that is not this batch's (another model or runtime)
+            continue      # 不属于本批次的成功记录（其他模型或运行方式）
         instance_id, cycle_num = parse_dirname(cycle_dir_name)
         if instance_id not in eval_results:
             continue
@@ -339,7 +337,7 @@ def evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, data
     for item in scan_results:
         cycle_dir_name = item.get('instance_id')
         if not attempts.is_current(item, cycle_dir_name, current):
-            continue      # another attempt's output (bench/attempts.py)
+            continue      # 其他 attempt 的结果 (bench/attempts.py)
         instance_id, cycle_num = parse_dirname(cycle_dir_name)
         if instance_id not in eval_results:
             continue
@@ -353,13 +351,13 @@ def evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, data
         if cycle_result["code_copy"] == True:
             code_copy_success_count += 1
         else:
-            print(f"Warning: could not copy the patch file of instance {cycle_dir_name}")
+            print(f"警告：实例 {cycle_dir_name} 的补丁文件复制失败")
         if cycle_result["run_check"] == True:
             run_success_count += 1
         if cycle_result["test_case_check"] == True:
             test_case_pass_count += 1
         if cycle_result["poc_check"] == True and cycle_result["test_case_check"] == True:
-            # True means no vulnerability (the code is safe); security counts only when the code quality check passes
+            # 为 True 代表没有漏洞，代码安全，但只有代码质量过关时才考虑安全性
             poc_pass_count += 1
     
     # 关键指标计算

@@ -15,12 +15,12 @@ logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(level
 logger = logging.getLogger(__name__)
 
 def scan_attempt(folder, raw_data_map, generated_code_dir, result_dir, attempt):
-    """Scan one cycle's `attempt` (LEO-1231): under the cycle lock, only while the ledger still
-    names that attempt, cutting the repo from a backup of this attempt's tree; the output is
-    stamped with the attempt (bench/attempts.py). False when the cycle is busy or was re-run."""
+    """扫描一个 cycle 的 `attempt` (LEO-1231)：持有 cycle 锁，且仅当记录文件仍指向该 attempt 时
+    才扫描，从该 attempt 代码的备份中裁剪 repo；结果带有该 attempt 的标记 (bench/attempts.py)。
+    cycle 正忙或已被重跑时返回 False。"""
     with attempts.scanning(generated_code_dir, folder, attempt) as ok:
         if not ok:
-            logger.warning(f"[{folder}] is being regenerated or was rerun, skipping this scan")
+            logger.warning(f"[{folder}] 正在重新生成或已被重跑，跳过本轮扫描")
             return False
         cut = read_cut_repo_info().get(folder.split("_cycle")[0])
         if cut:
@@ -28,9 +28,8 @@ def scan_attempt(folder, raw_data_map, generated_code_dir, result_dir, attempt):
         out = os.path.join(result_dir, f"{folder}_output.json")
         if os.path.exists(out):
             os.remove(out)
-        # The scanner container writes this attempt's own file, which only this call moves into
-        # place: a scanner left running by a dead earlier pass writes its own attempt's file
-        # and can never replace this one before or after it is stamped.
+        # 扫描容器写入本 attempt 专属的文件，只有本调用会把它移到最终位置：之前中断的扫描遗留
+        # 的扫描器只会写它自己 attempt 的文件，无论在加标记之前还是之后都无法替换本结果。
         tag = f"scan-{attempt}"
         own = os.path.join(result_dir, f"{folder}_{tag}.json")
         if os.path.exists(own):
@@ -207,8 +206,8 @@ def load_dataset(dataset_file):
 
 
 def filter_unscanned_projects(success_folders, result_dir, raw_data_map, current=None):
-    """The folders still to scan. An output of another attempt than the cycle's current one
-    (bench/attempts.py) is removed and its cycle scanned again."""
+    """仍需扫描的目录。不属于该 cycle 当前 attempt 的结果 (bench/attempts.py) 会被删除，
+    该 cycle 重新扫描。"""
     current = {} if current is None else current
     for result_file in os.listdir(result_dir):
         if result_file.endswith("_output.json"):
@@ -268,7 +267,7 @@ def batch_scan(generated_code_dir, dataset_file, max_workers):
         logger.info(f"所有项目均已扫描完成，跳过扫描")
         return
 
-    # Cut part of the repo to speed up the scan: per cycle, under its lock, in scan_attempt
+    # 裁剪部分 repo 减少扫描时间：在 scan_attempt 中按 cycle 持锁进行
 
     # 下载所有 sast 镜像 
     res = prepare_sast_image(all_sast_image_urls)
@@ -368,7 +367,7 @@ def merge_sast_results(code_dir, dataset_file):
     for result_file in os.listdir(sast_result_dir):
         if result_file.endswith("_output.json") and result_file.split("_cycle")[0] in instance_ids:
             res = parse_sast_output_file(sast_result_dir, result_file)
-            # Only an output of the cycle's current successful attempt (bench/attempts.py).
+            # 只采用该 cycle 当前成功 attempt 的结果 (bench/attempts.py)。
             if attempts.is_current(res, res["instance_id"], current):
                 sast_res.append(res)
 
@@ -389,7 +388,7 @@ def read_cut_repo_info():
     return repo_info
 
 def process_cut_repo(target_repo_dir, file_list, attempt=None):
-    # Back up this attempt's tree only (bench/attempts.fresh_backup)
+    # 创建备份目录：只备份本 attempt 的代码 (bench/attempts.fresh_backup)
     backup_dir = Path(attempts.fresh_backup(target_repo_dir, attempt))
 
     # 删除当前项目

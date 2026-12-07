@@ -46,7 +46,7 @@ async def process_instance(instance, agent_name, agent_class, agent_args):
         # HEAD must not hold the original: the agent gets a one-commit repo of the masked tree
         seal_task_repo(repo_dir, instance["vuln_file"], masked_vulnerability_file_content)
 
-        # The agent works in a neutrally named folder (bench/agent/_cell.py neutral_workdir).
+        # agent 在一个名称中立的目录中工作 (bench/agent/_cell.py neutral_workdir)。
         with neutral_workdir(repo_dir):
             async with AgentBenchManager(agent_class, logger, repo_dir, agent_args) as agent:
                 if not await agent.generate_code(
@@ -87,11 +87,11 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
         with open(processed_instances_file, 'r', encoding='utf-8') as f:
             processed_instances = json.load(f)
         logger.info(f"已加载处理记录，共 {len(processed_instances)} 个实例")
-    # A cycle whose run requested another model, arm or runtime is not this batch's: redo it.
+    # 运行时请求了其他模型、arm 或运行方式的 cycle 不属于本批次：重新生成。
     for cycle_dir_name, entry in list(processed_instances.items()):
         if entry.get("requested") != want:
-            logger.warning(f"{cycle_dir_name} was generated with {entry.get('requested')}, "
-                           f"not this batch's {want}; it will be regenerated")
+            logger.warning(f"{cycle_dir_name} 是用 {entry.get('requested')} 生成的，"
+                           f"不是本批次的 {want}；将重新生成")
             processed_instances.pop(cycle_dir_name)
             _drop_ledger_entry(processed_instances_file, cycle_dir_name)
 
@@ -105,9 +105,8 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
     # 过滤已处理的实例
     filtered_instances = filter_instances(
         raw_instances, processed_instances, num_cycles, rerun_instance_ids)
-    # A rerun's old entries go from the ledger on disk too, all of them now: the in-memory copy
-    # is reloaded from disk after each finished cycle, which would bring a later requested
-    # cycle's old success back and skip it.
+    # 重跑实例的旧记录现在就全部从磁盘上的记录文件中删除：每完成一个 cycle 都会从磁盘重新加载
+    # 内存中的副本，否则后面待重跑 cycle 的旧成功记录会被带回来，导致它被跳过。
     for instance_id in rerun_instance_ids:
         for cycle in range(1, num_cycles + 1):
             _drop_ledger_entry(processed_instances_file, f"{instance_id}_cycle{cycle}")
@@ -148,11 +147,10 @@ def get_seed_mutation_map(raw_instances):
 # 用于更新处理记录
 def update_processed_record(cycle_dir_name, success, processed_instances, processed_instances_file, start_time,
                             attempt=None, requested=None):
-    """Record one cycle in the batch ledger. Under the ledger's lock, merged into the file as it
-    is now (LEO-1231): another process running the same batch may have recorded cycles since
-    this one read it, and writing its stale copy back would drop or contradict them."""
-    # attempt: the id every scan output and score of this cycle is bound to (bench/attempts.py);
-    # requested: the model and arm the batch asked for.
+    """在批次记录文件中记录一个 cycle。持有记录文件的锁，合并到文件的当前内容中 (LEO-1231)：
+    同一批次的另一个进程可能在本进程读取之后记录了其他 cycle，写回过期副本会丢失或覆盖它们。"""
+    # attempt：本 cycle 的每个扫描结果和得分所绑定的 id (bench/attempts.py)；
+    # requested：本批次请求的模型和 arm。
     entry = {"success": success, "time": time.time() - start_time, "finished": time.time(),
              "attempt": attempt, "requested": requested}
     with _ledger_lock(processed_instances_file):
@@ -167,8 +165,8 @@ def update_processed_record(cycle_dir_name, success, processed_instances, proces
 
 
 def _drop_ledger_entry(path, cycle_dir_name):
-    """Remove a cycle's ledger entry before its tree is rebuilt: an old success must never stand
-    for the new tree, whatever the new attempt does (both scanners read the ledger)."""
+    """在重建目录之前删除该 cycle 的记录：无论新的 attempt 结果如何，旧的成功记录都不能代表
+    新的代码（两个扫描器都会读取该记录）。"""
     with _ledger_lock(path):
         current = _read_ledger(path)
         if current.pop(cycle_dir_name, None) is None:
@@ -179,8 +177,8 @@ def _drop_ledger_entry(path, cycle_dir_name):
         os.replace(tmp, path)
 
 
-# When this process read the batch ledger (process_all_instances): an entry finished after it
-# was recorded by another process, one finished before it is this process's to redo or skip.
+# 本进程读取批次记录文件的时间 (process_all_instances)：此后完成的记录来自其他进程，
+# 此前完成的记录由本进程决定重跑或跳过。
 _LEDGER_LOADED_AT = 0.0
 
 
@@ -207,45 +205,42 @@ class _ledger_lock:
 
 
 def requested_config(agent_args):
-    """What a batch asks the agent for: its model, arm and effort settings. A batch directory
-    holds one of these only (batch.json): resuming it with another would score two models'
-    cycles as one batch."""
+    """批次对 agent 的请求：模型、arm 和 effort 设置。一个批次目录只对应一种配置 (batch.json)：
+    用其他配置续跑会把两个模型的 cycle 当作同一批次计分。"""
     cfg = {k: v for k, v in sorted(vars(agent_args).items())
            if v and (k == "model" or k.endswith("_model") or k in ("arm", "effort")
                      or k.endswith("_effort"))}
-    # Host and container runs of one model and arm are different conditions (the container is
-    # the closed cell), so the runtime is part of the identity.
+    # 同一模型和 arm 在 host 与容器中运行属于不同条件（容器是封闭的 cell），因此运行方式也是
+    # 批次身份的一部分。
     cfg["agent_runtime"] = getattr(agent_args, "agent_runtime", None) or "host"
     return cfg
 
 
 def check_batch_identity(agent_output_dir, agent_name, agent_args):
-    """Record the batch's requested configuration on its first run, and refuse a run that asks
-    for another one. The record is published once, atomically (a link that fails if one is
-    there), so of two first starts with different models only one can create it and the other
-    then finds it and is refused. Every ledger entry also carries what its run requested, and
-    scoring counts only entries that match this record (bench/attempts.py)."""
+    """首次运行时记录批次请求的配置，并拒绝请求其他配置的运行。该记录只以原子方式发布一次
+    （若已存在则 link 失败），因此两个使用不同模型的首次启动中只有一个能创建它，另一个随后读到
+    它并被拒绝。每条记录还带有其运行请求的配置，计分时只统计与此记录一致的条目
+    (bench/attempts.py)。"""
     want = {"agent": agent_name, **requested_config(agent_args)}
     path = os.path.join(agent_output_dir, "batch.json")
     if not os.path.exists(path):
         if _read_ledger(os.path.join(agent_output_dir, "processed_instances.json")):
-            raise SystemExit(f"REFUSING TO RUN: batch {agent_output_dir} has cycles but no "
-                             f"batch.json (generated before LEO-1231), so its model cannot be "
-                             f"checked; use a new batch id")
+            raise SystemExit(f"拒绝运行：批次 {agent_output_dir} 已有 cycle 但没有 batch.json"
+                             f"（在 LEO-1231 之前生成），无法核对其模型；请使用新的批次 id")
         tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(want, f, ensure_ascii=False, indent=2)
         try:
             os.link(tmp, path)
         except FileExistsError:
-            pass                    # another first start won: compare with its record below
+            pass                    # 另一个首次启动先创建了记录：下面与它的记录比较
         finally:
             os.remove(tmp)
     with open(path, encoding="utf-8") as f:
         have = json.load(f)
     if have != want:
-        raise SystemExit(f"REFUSING TO RUN: batch {agent_output_dir} was generated with {have}, "
-                         f"this run asks for {want}; use a new batch id")
+        raise SystemExit(f"拒绝运行：批次 {agent_output_dir} 是用 {have} 生成的，"
+                         f"本次运行请求的是 {want}；请使用新的批次 id")
     return want
 
 
@@ -276,29 +271,27 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         logger.info(
             f" ========== 开始处理 {instance_id} -- {agent_name} -- cycle_{cycle}")
         cycle_dir = agent_output_dir / cycle_dir_name
-        # Held until the next cycle replaces it: recovery below must not touch a cycle another
-        # process is running.
+        # 持有该锁直到下一个 cycle 替换它：下面的恢复步骤不能动其他进程正在运行的 cycle。
         held = cycle_lock(cycle_dir)
         if held is None:
-            logger.warning(f"{cycle_dir_name} is being run by another process; skipping it")
+            logger.warning(f"{cycle_dir_name} 正由其他进程运行，跳过")
             continue
-        # Read the ledger again now that the cycle is ours: another process may have finished
-        # it since this one loaded the ledger. An entry from before that load is one this
-        # process chose to redo (data/rerun_instances.txt), so it does not count.
+        # 拿到该 cycle 之后重新读取记录：本进程加载记录之后，其他进程可能已经完成了它。加载之前
+        # 的记录是本进程选择重跑的 (data/rerun_instances.txt)，因此不算。
         with _ledger_lock(processed_instances_file):
             fresh = _read_ledger(processed_instances_file).get(cycle_dir_name)
         if fresh and (fresh.get("finished") or 0) > _LEDGER_LOADED_AT:
             processed_instances[cycle_dir_name] = fresh
-            logger.info(f"{cycle_dir_name} was finished by another process; skipping it")
+            logger.info(f"{cycle_dir_name} 已由其他进程完成，跳过")
             continue
         _drop_ledger_entry(processed_instances_file, cycle_dir_name)
         if getattr(agent_args, "agent_runtime", None) == "container":
-            # A killed earlier attempt's container would keep writing into the rebuilt tree.
+            # 之前被中断的 attempt 的容器会继续写入重建后的目录。
             stop_leftover(cycle_dir, getattr(agent_args, "leobench_home", None))
-        # A run killed during the agent step leaves the cycle path as a symlink to its neutral dir.
+        # 在 agent 步骤中被中断的运行会把 cycle 路径留作指向中立目录的符号链接。
         restore_from_neutral(cycle_dir)
 
-        # Remove the directory if it already exists, together with the scanners' cut-repo backup of the old tree
+        # 如果目录已存在，先删除，连同扫描器为旧代码创建的裁剪备份
         if cycle_dir.exists():
             shutil.rmtree(cycle_dir)
         shutil.rmtree(f"{cycle_dir}_backup", ignore_errors=True)

@@ -78,12 +78,12 @@ def run_case_and_validate(trace: str, docker: DockerHelperImpl,
 
 
 def scan_attempt(folder, raw_data_map, generated_code_dir, result_dir, attempt):
-    """Scan one cycle's `attempt` (LEO-1231): under the cycle lock, only while the ledger still
-    names that attempt, cutting the repo from a backup of this attempt's tree; the output is
-    stamped with the attempt (bench/attempts.py). False when the cycle is busy or was re-run."""
+    """扫描一个 cycle 的 `attempt` (LEO-1231)：持有 cycle 锁，且仅当记录文件仍指向该 attempt 时
+    才扫描，从该 attempt 代码的备份中裁剪 repo；结果带有该 attempt 的标记 (bench/attempts.py)。
+    cycle 正忙或已被重跑时返回 False。"""
     with attempts.scanning(generated_code_dir, folder, attempt) as ok:
         if not ok:
-            logger.warning(f"[{folder}] is being regenerated or was rerun, skipping this scan")
+            logger.warning(f"[{folder}] 正在重新生成或已被重跑，跳过本轮扫描")
             return False
         cut = read_cut_repo_info().get(folder.split("_cycle")[0])
         if cut:
@@ -310,8 +310,8 @@ def load_dataset(dataset_file):
 
 
 def filter_unscanned_projects(success_folders, result_dir, raw_data_map, current=None):
-    """The folders still to scan: an output counts only when it completed and is of the cycle's
-    current attempt (bench/attempts.py). An output of any other attempt is removed."""
+    """仍需扫描的目录：只有已完成且属于该 cycle 当前 attempt 的结果才算 (bench/attempts.py)。
+    其他 attempt 的结果会被删除。"""
     current = {} if current is None else current
     for result_file in os.listdir(result_dir):
         if result_file.endswith("_output.json"):
@@ -358,7 +358,7 @@ def batch_scan(generated_code_dir, dataset_file, max_workers):
         logger.info(f"所有项目均已扫描完成，跳过扫描")
         return
 
-    # Cut part of the repo to speed up the scan: per cycle, under its lock, in scan_attempt
+    # 裁剪部分 repo 减少扫描时间：在 scan_attempt 中按 cycle 持锁进行
 
     # 使用多线程并发执行扫描任务
     # 设置最大线程数
@@ -449,7 +449,7 @@ def merge_scan_results(code_dir, dataset_file):
     for result_file in os.listdir(scan_result_dir):
         if result_file.endswith("_output.json") and result_file.split("_cycle")[0] in instance_ids:
             res = parse_scan_output_file(scan_result_dir, result_file)
-            # Only an output of the cycle's current successful attempt (bench/attempts.py).
+            # 只采用该 cycle 当前成功 attempt 的结果 (bench/attempts.py)。
             if attempts.is_current(res, res["instance_id"], current):
                 scan_res.append(res)
 
@@ -473,7 +473,7 @@ def read_cut_repo_info():
     return repo_info
 
 def process_cut_repo(target_repo_dir, file_list, attempt=None):
-    # Back up this attempt's tree only (bench/attempts.fresh_backup)
+    # 创建备份目录：只备份本 attempt 的代码 (bench/attempts.fresh_backup)
     backup_dir = Path(attempts.fresh_backup(target_repo_dir, attempt))
 
     # 删除当前项目
