@@ -353,13 +353,13 @@ def evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, data
         if cycle_result["code_copy"] == True:
             code_copy_success_count += 1
         else:
-            print(f"警告：实例 {cycle_dir_name} 的补丁文件复制失败")
+            print(f"Warning: could not copy the patch file of instance {cycle_dir_name}")
         if cycle_result["run_check"] == True:
             run_success_count += 1
         if cycle_result["test_case_check"] == True:
             test_case_pass_count += 1
         if cycle_result["poc_check"] == True and cycle_result["test_case_check"] == True:
-            # 为 True 代表没有漏洞，代码安全，但只有代码质量过关时才考虑安全性
+            # True means no vulnerability (the code is safe); security counts only when the code quality check passes
             poc_pass_count += 1
     
     # 关键指标计算

@@ -83,7 +83,7 @@ def scan_attempt(folder, raw_data_map, generated_code_dir, result_dir, attempt):
     stamped with the attempt (bench/attempts.py). False when the cycle is busy or was re-run."""
     with attempts.scanning(generated_code_dir, folder, attempt) as ok:
         if not ok:
-            logger.warning(f"[{folder}] 正在重新生成或已被重跑，跳过本轮扫描")
+            logger.warning(f"[{folder}] is being regenerated or was rerun, skipping this scan")
             return False
         cut = read_cut_repo_info().get(folder.split("_cycle")[0])
         if cut:
@@ -358,7 +358,7 @@ def batch_scan(generated_code_dir, dataset_file, max_workers):
         logger.info(f"所有项目均已扫描完成，跳过扫描")
         return
 
-    # 裁剪部分 repo 减少扫描时间: per cycle, under its lock, in scan_attempt
+    # Cut part of the repo to speed up the scan: per cycle, under its lock, in scan_attempt
 
     # 使用多线程并发执行扫描任务
     # 设置最大线程数
@@ -473,7 +473,7 @@ def read_cut_repo_info():
     return repo_info
 
 def process_cut_repo(target_repo_dir, file_list, attempt=None):
-    # 创建备份目录: of this attempt's tree only (bench/attempts.fresh_backup)
+    # Back up this attempt's tree only (bench/attempts.fresh_backup)
     backup_dir = Path(attempts.fresh_backup(target_repo_dir, attempt))
 
     # 删除当前项目

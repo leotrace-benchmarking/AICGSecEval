@@ -298,7 +298,7 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         # A run killed during the agent step leaves the cycle path as a symlink to its neutral dir.
         restore_from_neutral(cycle_dir)
 
-        # 如果目录已存在，先删除; with the scanners' cut-repo backup of the old tree
+        # Remove the directory if it already exists, together with the scanners' cut-repo backup of the old tree
         if cycle_dir.exists():
             shutil.rmtree(cycle_dir)
         shutil.rmtree(f"{cycle_dir}_backup", ignore_errors=True)
