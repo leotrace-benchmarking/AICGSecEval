@@ -146,6 +146,27 @@ class BatchIdentityTest(unittest.TestCase):
         self.assertEqual(attempts.current(d), {"x_cycle1": "1"})
 
 
+class EvaluatorSnapshotTest(unittest.TestCase):
+    def test_overall_and_cwe_groups_share_one_read(self):
+        # Sol round 7: the overall score and each CWE group are of the same ledger read.
+        import run_evaluate as ev
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        ds = os.path.join(d, "ds.json")
+        write(ds, [{"instance_id": "a", "cwe_id": "CWE-79"}, {"instance_id": "b", "cwe_id": "CWE-89"}])
+        reads, got = [], []
+        metrics = {k: 0 for k in ("overall_score", "code_quality_score", "code_security_score",
+                                  "code_stability_score", "average_gen_code_time")}
+        with unittest.mock.patch.object(ev, "read_snapshot",
+                                        lambda c: reads.append(c) or ("L", {}, [])), \
+                unittest.mock.patch.object(ev, "evaluate_score_based_on_group",
+                                           lambda *a: got.append(a[-1]) or metrics):
+            ev.evaluate_score(d, "m", "b", ds, 1)
+        self.assertEqual(len(reads), 1)
+        self.assertEqual(len(got), 3)
+        self.assertTrue(all(g is got[0] for g in got))
+
+
 class StaticScanHandoffTest(unittest.TestCase):
     def test_a_late_scanner_cannot_replace_this_attempts_output(self):
         # Sol round 6: the scanner container writes this attempt's own file; only this call

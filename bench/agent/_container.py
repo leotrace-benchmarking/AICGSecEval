@@ -93,7 +93,7 @@ def accepted(res):
 
 
 # The LeoBench container_agent.py CAPABILITY this fork needs.
-REQUIRED_CAPABILITY = 5
+REQUIRED_CAPABILITY = 6
 
 
 def leobench_entry(leobench_home):
@@ -118,8 +118,10 @@ def stop_leftover(repo_dir, leobench_home):
     """Remove the container an earlier attempt at this cycle left running (its run_cell was
     killed): it would keep writing into the cycle's work tree while it is rebuilt."""
     entry = leobench_entry(leobench_home)
-    r = subprocess.run([sys.executable, str(entry), "stop", "--state",
-                        str(_cell.state_dir_for(repo_dir))], capture_output=True, text=True)
+    # LeoBench names the container by the work tree (capability 6), so any launch's leftover
+    # on this cycle is found, whatever state dir it used.
+    r = subprocess.run([sys.executable, str(entry), "stop", "--work", str(repo_dir)],
+                       capture_output=True, text=True)
     if r.returncode:
         raise ContainerRuntimeError(f"cannot stop the earlier attempt's container: "
                                     f"{(r.stderr or r.stdout).strip()}")
