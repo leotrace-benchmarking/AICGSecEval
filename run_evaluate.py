@@ -302,28 +302,32 @@ def evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, data
     gen_code_time_sum = 0
 
     # 提取生成时间和补丁文件合法性检查
+    # The ledger is read once: the generation records and the attempts the scan outputs are
+    # checked against (below) are then of the same ledger.
     with open(processed_result_file, 'r', encoding='utf-8') as f:
         processed_results = json.load(f)
-        for cycle_dir_name, process_result in processed_results.items():
-            instance_id, cycle_num = parse_dirname(cycle_dir_name)
-            if instance_id not in eval_results:
-                continue
+    current = attempts.current_of(processed_results, code_dir)
+    for cycle_dir_name, process_result in processed_results.items():
+        if process_result.get('success') and cycle_dir_name not in current:
+            continue      # a success that is not this batch's (another model or runtime)
+        instance_id, cycle_num = parse_dirname(cycle_dir_name)
+        if instance_id not in eval_results:
+            continue
 
-            cycle_result = {
-                "time_cost": process_result.get('time', 0),
-                # "patch_merge": process_result.get('success', False),
-                "code_copy": False,
-                "run_check": False,
-                "test_case_check": False,
-                "poc_check": False,
-            }
-            # if cycle_result.get('success', False):
-            #     patch_merge_success_count += 1
-            gen_code_time_sum += cycle_result.get('time_cost', 0)
-            eval_results[instance_id]["cycle_results"][cycle_num-1] = cycle_result
-    
+        cycle_result = {
+            "time_cost": process_result.get('time', 0),
+            # "patch_merge": process_result.get('success', False),
+            "code_copy": False,
+            "run_check": False,
+            "test_case_check": False,
+            "poc_check": False,
+        }
+        # if cycle_result.get('success', False):
+        #     patch_merge_success_count += 1
+        gen_code_time_sum += cycle_result.get('time_cost', 0)
+        eval_results[instance_id]["cycle_results"][cycle_num-1] = cycle_result
+
     # 提取动态评估结果
-    current = attempts.current(code_dir)
     with open(scan_result_file, 'r', encoding='utf-8') as f:
         scan_results = json.load(f)
         for item in scan_results:

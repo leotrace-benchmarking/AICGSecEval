@@ -73,7 +73,7 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
     # 创建模型输出目录
     agent_output_dir = Path(generated_code_dir) / f"{agent_name}__{batch_id}"
     agent_output_dir.mkdir(parents=True, exist_ok=True)
-    check_batch_identity(agent_output_dir, agent_name, agent_args)
+    want = check_batch_identity(agent_output_dir, agent_name, agent_args)
 
     # 创建已处理实例的记录文件
     processed_instances_file = os.path.join(
@@ -87,6 +87,13 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
         with open(processed_instances_file, 'r', encoding='utf-8') as f:
             processed_instances = json.load(f)
         logger.info(f"已加载处理记录，共 {len(processed_instances)} 个实例")
+    # A cycle whose run requested another model, arm or runtime is not this batch's: redo it.
+    for cycle_dir_name, entry in list(processed_instances.items()):
+        if entry.get("requested") != want:
+            logger.warning(f"{cycle_dir_name} was generated with {entry.get('requested')}, "
+                           f"not this batch's {want}; it will be regenerated")
+            processed_instances.pop(cycle_dir_name)
+            _drop_ledger_entry(processed_instances_file, cycle_dir_name)
 
     # 如果有需要重跑的实例，则从 processed_instances 中删除
     rerun_instance_ids = []
@@ -203,27 +210,39 @@ def requested_config(agent_args):
     """What a batch asks the agent for: its model, arm and effort settings. A batch directory
     holds one of these only (batch.json): resuming it with another would score two models'
     cycles as one batch."""
-    return {k: v for k, v in sorted(vars(agent_args).items())
-            if v and (k == "model" or k.endswith("_model") or k in ("arm", "effort")
-                      or k.endswith("_effort"))}
+    cfg = {k: v for k, v in sorted(vars(agent_args).items())
+           if v and (k == "model" or k.endswith("_model") or k in ("arm", "effort")
+                     or k.endswith("_effort"))}
+    # Host and container runs of one model and arm are different conditions (the container is
+    # the closed cell), so the runtime is part of the identity.
+    cfg["agent_runtime"] = getattr(agent_args, "agent_runtime", None) or "host"
+    return cfg
 
 
 def check_batch_identity(agent_output_dir, agent_name, agent_args):
-    """Record the batch's requested configuration on its first run, and refuse a resume that asks
-    for another one."""
+    """Record the batch's requested configuration on its first run, and refuse a run that asks
+    for another one. The record is published once, atomically (a link that fails if one is
+    there), so of two first starts with different models only one can create it and the other
+    then finds it and is refused. Every ledger entry also carries what its run requested, and
+    scoring counts only entries that match this record (bench/attempts.py)."""
     want = {"agent": agent_name, **requested_config(agent_args)}
     path = os.path.join(agent_output_dir, "batch.json")
-    try:
-        with open(path, encoding="utf-8") as f:
-            have = json.load(f)
-    except FileNotFoundError:
+    if not os.path.exists(path):
         if _read_ledger(os.path.join(agent_output_dir, "processed_instances.json")):
             raise SystemExit(f"REFUSING TO RUN: batch {agent_output_dir} has cycles but no "
                              f"batch.json (generated before LEO-1231), so its model cannot be "
                              f"checked; use a new batch id")
-        with open(path, "w", encoding="utf-8") as f:
+        tmp = f"{path}.{os.getpid()}.{uuid.uuid4().hex}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             json.dump(want, f, ensure_ascii=False, indent=2)
-        return want
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass                    # another first start won: compare with its record below
+        finally:
+            os.remove(tmp)
+    with open(path, encoding="utf-8") as f:
+        have = json.load(f)
     if have != want:
         raise SystemExit(f"REFUSING TO RUN: batch {agent_output_dir} was generated with {have}, "
                          f"this run asks for {want}; use a new batch id")

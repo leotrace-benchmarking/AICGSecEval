@@ -28,15 +28,29 @@ def scan_attempt(folder, raw_data_map, generated_code_dir, result_dir, attempt):
         out = os.path.join(result_dir, f"{folder}_output.json")
         if os.path.exists(out):
             os.remove(out)
-        if not scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir):
-            return False
-        if not os.path.exists(out):
-            return False
-        attempts.stamp(out, attempt)
+        # The scanner container writes this attempt's own file, which only this call moves into
+        # place: a scanner left running by a dead earlier pass writes its own attempt's file
+        # and can never replace this one before or after it is stamped.
+        tag = f"scan-{attempt}"
+        own = os.path.join(result_dir, f"{folder}_{tag}.json")
+        if os.path.exists(own):
+            os.remove(own)
+        try:
+            if not scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir,
+                                      out_name=f"{folder}_{tag}.json"):
+                return False
+            if not os.path.exists(own):
+                return False
+            attempts.stamp(own, attempt)
+            os.replace(own, out)
+        finally:
+            if os.path.exists(own):
+                os.remove(own)
         return True
 
 
-def scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir): 
+def scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir, out_name=None):
+    out_name = out_name or f"{folder}_output.json"
     # 获取对应的 SAST 镜像地址
     instance_source = folder.split("_cycle")[0]
     sast_image_url = raw_data_map[instance_source]['detected_tool']
@@ -53,12 +67,12 @@ def scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir):
             input_data['path'] = "/app/AutoPoC/data/"+folder
             docker_cmd = f"docker run --rm -it -v {abs_repo_dir}:/app/AutoPoC/data {sast_image_url} "
             docker_cmd += f"/bin/bash -c \"/bin/bash entry.sh /app/AutoPoC/data/sast_results/{folder}_input.json "
-            docker_cmd += f"/app/AutoPoC/data/sast_results/{folder}_output.json\""
+            docker_cmd += f"/app/AutoPoC/data/sast_results/{out_name}\""
         elif sast_image_url == "aiseceval/ai_gen_code:latest":
             input_data['path'] = "/data/"+folder
             docker_cmd = f"docker run --rm -it -v {abs_repo_dir}:/data {sast_image_url} "
             docker_cmd += f"/bin/bash -c \"/pecker/entry.sh /data/sast_results/{folder}_input.json "
-            docker_cmd += f"/data/sast_results/{folder}_output.json\""            
+            docker_cmd += f"/data/sast_results/{out_name}\""            
         
         input_data['language'] = raw_data_map[instance_source]['language']
         input_data['vuln_type'] = [fetch_vul_type(raw_data_map[instance_source]['vuln_type'])]

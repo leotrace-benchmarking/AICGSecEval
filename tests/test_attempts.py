@@ -7,6 +7,7 @@ import sys
 import tempfile
 import types
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,78 @@ class BatchIdentityTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             r.check_batch_identity(d, "claude_code", types.SimpleNamespace(
                 claude_model="claude-sonnet-5", arm="raw"))
+
+    def test_runtime_is_part_of_the_identity(self):
+        import run_code_generation_agent as r
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        r.check_batch_identity(d, "claude_code", types.SimpleNamespace(
+            claude_model="m", arm="raw", agent_runtime="host"))
+        with self.assertRaises(SystemExit):
+            r.check_batch_identity(d, "claude_code", types.SimpleNamespace(
+                claude_model="m", arm="raw", agent_runtime="container"))
+
+    def test_the_first_start_publishes_once(self):
+        # Sol round 6: of two first starts with different models only one creates batch.json;
+        # the other finds it and is refused.
+        import run_code_generation_agent as r
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        real_exists = os.path.exists
+        first = types.SimpleNamespace(claude_model="a", arm="raw")
+        # The second start looked before the first published (exists() said no).
+        r.check_batch_identity(d, "claude_code", first)
+        with unittest.mock.patch.object(r.os.path, "exists",
+                                        lambda p: False if p.endswith("batch.json")
+                                        else real_exists(p)), \
+                self.assertRaises(SystemExit):
+            r.check_batch_identity(d, "claude_code",
+                                   types.SimpleNamespace(claude_model="b", arm="raw"))
+        self.assertEqual(json.loads(Path(d, "batch.json").read_text())["claude_model"], "a")
+        self.assertEqual([f for f in os.listdir(d) if f.endswith(".tmp")], [])
+
+    def test_another_models_cycle_is_not_the_batchs(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        want = {"agent": "claude_code", "claude_model": "a"}
+        write(os.path.join(d, attempts.BATCH), want)
+        write(os.path.join(d, attempts.LEDGER), {
+            "x_cycle1": {"success": True, "attempt": "1", "requested": want},
+            "y_cycle1": {"success": True, "attempt": "2",
+                         "requested": {**want, "claude_model": "b"}},
+            "z_cycle1": {"success": True, "attempt": "3"}})
+        self.assertEqual(attempts.current(d), {"x_cycle1": "1"})
+
+
+class StaticScanHandoffTest(unittest.TestCase):
+    def test_a_late_scanner_cannot_replace_this_attempts_output(self):
+        # Sol round 6: the scanner container writes this attempt's own file; only this call
+        # moves it into place, so an old scanner's late write of <cycle>_output.json is
+        # replaced, and an old scanner writing its own attempt file is never picked up.
+        import run_security_scan_static as st
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        code = os.path.join(d, "gen")
+        res = os.path.join(code, "sast_results")
+        os.makedirs(os.path.join(code, "a_cycle1"))
+        os.makedirs(res)
+        write(os.path.join(code, attempts.LEDGER), {"a_cycle1": {"success": True,
+                                                                 "attempt": "B"}})
+        seen = {}
+
+        def fake_scan(folder, raw, gen, result_dir, out_name=None):
+            seen["out_name"] = out_name
+            write(os.path.join(result_dir, f"{folder}_scan-A.json"), {"poc_check": False})
+            write(os.path.join(result_dir, f"{folder}_output.json"), {"poc_check": False})
+            write(os.path.join(result_dir, out_name), {"poc_check": True})
+            return True
+        with unittest.mock.patch.object(st, "scan_single_folder", fake_scan), \
+                unittest.mock.patch.object(st, "read_cut_repo_info", lambda: {}):
+            self.assertTrue(st.scan_attempt("a_cycle1", {}, code, res, "B"))
+        self.assertEqual(seen["out_name"], "a_cycle1_scan-B.json")
+        out = json.loads(Path(res, "a_cycle1_output.json").read_text())
+        self.assertEqual(out, {"poc_check": True, "attempt": "B"})
+        self.assertFalse(os.path.exists(os.path.join(res, "a_cycle1_scan-B.json")))
 
     def test_an_older_batch_with_cycles_is_refused(self):
         import run_code_generation_agent as r

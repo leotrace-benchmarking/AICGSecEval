@@ -8,6 +8,9 @@ they chose, stamp each output with that attempt, and every reader (the merge ste
 evaluator, LeoBench's reports) counts an output only when its attempt is the cycle's current
 successful one. A cycle whose rerun failed has no ledger entry, so no output of it counts.
 
+A batch's batch.json names the model, arm and runtime it was started with; an entry whose run
+requested anything else does not count.
+
 Entries from before attempts were recorded have no `attempt`: their outputs (also unstamped)
 match them, so finished older batches read as before.
 """
@@ -17,17 +20,32 @@ import os
 from contextlib import contextmanager
 
 LEDGER = "processed_instances.json"
+BATCH = "batch.json"
 NO_ATTEMPT = object()        # a cycle with no successful ledger entry
 
 
 def current(code_dir):
-    """{cycle dir name: attempt id (None for an older entry)} of the batch's successful cycles."""
+    """{cycle dir name: attempt id (None for an older entry)} of the batch's successful cycles.
+    In a batch with a batch.json (its requested model, arm and runtime), only a cycle whose run
+    requested exactly that counts: another model's or runtime's cycle is not this batch's."""
     try:
         with open(os.path.join(code_dir, LEDGER), encoding="utf-8") as f:
             ledger = json.load(f)
     except FileNotFoundError:
         return {}
-    return {c: e.get("attempt") for c, e in ledger.items() if e.get("success")}
+    return current_of(ledger, code_dir)
+
+
+def current_of(ledger, code_dir):
+    """current() of a ledger the caller already read: a reader that uses the ledger for more
+    than the attempts reads it once, so both uses are of the same ledger."""
+    try:
+        with open(os.path.join(code_dir, BATCH), encoding="utf-8") as f:
+            batch = json.load(f)
+    except FileNotFoundError:
+        batch = None
+    return {c: e.get("attempt") for c, e in ledger.items()
+            if e.get("success") and (batch is None or e.get("requested") == batch)}
 
 
 def is_current(output, cycle, attempts):
