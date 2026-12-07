@@ -234,12 +234,19 @@ class ContainerRuntime:
         if self.agent == "claude" and self.claude_policy.get("system_prompt") is not None:
             sp_file = self.state / "system_prompt.txt"
             sp_file.write_text(self.claude_policy["system_prompt"], encoding="utf-8")
-        result_file = self.state / "container_agent.result.json"
-        if result_file.exists():
-            result_file.unlink()
+        # A result file of this attempt's own: a LeoBench child of an earlier attempt whose
+        # parent died can still finish and write its result, and that must never be read as
+        # this attempt's.
+        import uuid
+        for old in self.state.glob("container_agent.result*.json"):
+            old.unlink()
+        result_file = self.state / f"container_agent.result.{uuid.uuid4().hex}.json"
         cmd = self.command(prompt_file, sp_file, result_file)
         self.logger.info(f"container agent ({self.agent}, {self.arm}): {self.repo}")
-        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        # The child holds the cycle lock too (_cell.held_lock_fd), until it has ended.
+        lock_fd = _cell.held_lock_fd(self.repo)
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL,
+                           pass_fds=(lock_fd,) if lock_fd is not None else ())
         for line in (r.stdout + r.stderr).splitlines()[-40:]:
             self.logger.info(f"container agent: {_cell.redact(line)}")
         try:

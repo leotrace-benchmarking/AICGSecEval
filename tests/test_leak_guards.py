@@ -28,7 +28,8 @@ class NeutralWorkdirTest(unittest.TestCase):
         self.cycle = self.tmp / "out" / "claude_code__claude_lp_sealed" / "sjtu_CVE-2018-1000850_cycle1"
         self.cycle.mkdir(parents=True)
         (self.cycle / "a.py").write_text("x = 1\n")
-        self.env = mock.patch.dict(os.environ, {_cell.WORK_ROOT_ENV: str(self.tmp / "ws")})
+        self.env = mock.patch.dict(os.environ, {_cell.WORK_ROOT_ENV: str(self.tmp / "ws"),
+                                                "LEOBENCH_RUNNER_SECRET": str(self.tmp / "key")})
         self.env.start()
 
     def tearDown(self):
@@ -93,6 +94,25 @@ class NeutralWorkdirTest(unittest.TestCase):
         self.assertIsNotNone(again)
         again.close()
 
+    def test_the_child_keeps_the_cycle_locked_after_the_parent_lets_go(self):
+        import subprocess
+        import sys
+        held = _cell.cycle_lock(self.cycle)
+        fd = _cell.held_lock_fd(self.cycle)
+        self.assertEqual(fd, held.fileno())
+        # The LeoBench child gets the fd (pass_fds) and outlives the parent's handle on it.
+        child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"],
+                                 stdin=subprocess.PIPE, pass_fds=(fd,))
+        held.close()
+        self.assertIsNone(_cell.held_lock_fd(self.cycle))
+        try:
+            self.assertIsNone(_cell.cycle_lock(self.cycle))    # a replacement cannot take it
+        finally:
+            child.communicate(b"")
+        again = _cell.cycle_lock(self.cycle)                   # free once the child ended
+        self.assertIsNotNone(again)
+        again.close()
+
 
 class LeobenchHomeTest(unittest.TestCase):
     def _checkout(self, capability):
@@ -123,6 +143,18 @@ class LedgerTest(unittest.TestCase):
         with open(ledger) as f:
             self.assertEqual(sorted(json.load(f)), ["a_cycle1", "b_cycle1"])
         self.assertEqual(sorted(mine), ["a_cycle1", "b_cycle1"])
+
+    def test_a_rebuilt_cycle_loses_its_old_entry(self):
+        import json
+        import run_code_generation_agent as r
+        tmp = Path(tempfile.mkdtemp())
+        ledger = str(tmp / "processed_instances.json")
+        r.update_processed_record("a_cycle1", True, {}, ledger, 0)
+        r.update_processed_record("b_cycle1", True, {}, ledger, 0)
+        r._drop_ledger_entry(ledger, "a_cycle1")
+        with open(ledger) as f:
+            self.assertEqual(sorted(json.load(f)), ["b_cycle1"])
+        self.assertIn("finished", r._read_ledger(ledger)["b_cycle1"])
 
     def test_the_lock_is_the_same_for_any_work_root(self):
         tmp = Path(tempfile.mkdtemp())

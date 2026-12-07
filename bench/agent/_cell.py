@@ -67,11 +67,39 @@ WORK_ROOT_ENV = "ASE_AGENT_WORK_ROOT"
 DEFAULT_WORK_ROOT = Path.home() / ".local" / "share" / "workspaces"
 
 
+def runner_hash(text):
+    """HMAC-SHA256 of `text` under the runner's own secret, 16 hex digits: the same secret and
+    function as LeoBench's run_cell.runner_hash ($LEOBENCH_RUNNER_SECRET, else
+    ~/.config/leobench/join-key.secret, made on first use, mode 0600). A plain hash of a
+    predictable cycle path could be matched to its task; this one cannot without the secret."""
+    import hmac
+    import secrets
+    import tempfile
+    path = os.environ.get("LEOBENCH_RUNNER_SECRET") or os.path.join(
+        os.path.expanduser("~"), ".config", "leobench", "join-key.secret")
+    if not os.path.exists(path):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        # Written in full, then linked into place: no worker ever reads a half-written key.
+        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".secret-")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(secrets.token_hex(32).encode())
+            try:
+                os.link(tmp, path)
+            except FileExistsError:
+                pass
+        finally:
+            os.unlink(tmp)
+    with open(path, "rb") as f:
+        key = f.read()
+    if len(key) < 32:
+        raise RuntimeError(f"{path} is truncated; delete it to make a new one")
+    return hmac.new(key, text.encode(), "sha256").hexdigest()[:16]
+
+
 def neutral_path(repo_dir):
-    import hashlib
     root = Path(os.environ.get(WORK_ROOT_ENV) or DEFAULT_WORK_ROOT).expanduser().absolute()
-    digest = hashlib.sha256(str(Path(repo_dir).absolute()).encode()).hexdigest()[:12]
-    return root / f"ws-{digest}"
+    return root / f"ws-{runner_hash(str(Path(repo_dir).absolute()))[:12]}"
 
 
 def cycle_lock(repo_dir):
@@ -91,7 +119,22 @@ def cycle_lock(repo_dir):
     except BlockingIOError:
         f.close()
         return None
+    _HELD[str(cycle)] = f
     return f
+
+
+# The cycle locks this process holds, by canonical cycle path (cycle_lock). Weak: a lock the
+# caller lets go of (closes, or drops for the next cycle's) is not kept alive here.
+_HELD = __import__("weakref").WeakValueDictionary()
+
+
+def held_lock_fd(repo_dir):
+    """The fd of this process's lock on the cycle, or None. The LeoBench child gets it
+    (_container: pass_fds), so the cycle stays locked until the child has ended, even if this
+    process dies first: a replacement cannot rebuild a tree the old child still writes."""
+    cycle = Path(os.path.realpath(Path(repo_dir).parent)) / Path(repo_dir).name
+    f = _HELD.get(str(cycle))
+    return f.fileno() if f is not None and not f.closed else None
 
 
 def _move(src, dst):

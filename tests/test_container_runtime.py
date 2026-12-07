@@ -72,7 +72,7 @@ for i, a in enumerate(argv[:-1]):
         proj = os.path.join(argv[i + 1].rsplit(":", 1)[0], "projects", "p")
         os.makedirs(proj, exist_ok=True)
         with open(os.path.join(proj, "s.jsonl"), "a") as f:
-            f.write(json.dumps({"message": {"id": "m1", "model": model,
+            f.write(json.dumps({"message": {"role": "assistant", "id": "m1", "model": model,
                                             "usage": {"input_tokens": 1, "output_tokens": 1}}}) + "\n")
 # The egress proxy's record of the cell's model API request (LeoBench's _egress.LOG_HOST_DIR).
 for i, a in enumerate(argv[:-1]):
@@ -186,9 +186,8 @@ def run_adapter(agent, repo, args):
 class ContainerRuntimeFakeDocker(unittest.TestCase):
     def nl(self, path):
         """Where LeoBench keeps a closed cell's folder while its agent runs (neutral_paths)."""
-        import hashlib
         return (self.tmp / "home" / ".cache" / "leobench" / "cells"
-                / ("n" + hashlib.sha256(str(path).encode()).hexdigest()[:16]))
+                / ("n" + _cell.runner_hash(str(path))))
 
     def setUp(self):
         _container._consecutive_failures = 0
@@ -212,7 +211,8 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
                "FAKE_DOCKER_LOG": str(self.log), "CLAUDE_CODE_OAUTH_TOKEN": TOKEN,
                "FAKE_TOOL_KEY": KEY, "LEOBENCH_LOCK_DIR": str(self.tmp / "locks"),
                "LEOBENCH_ACCOUNT": "test", "LEOBENCH_PLATFORM": "linux/arm64",
-               "LEOBENCH_SANDBOX_IMAGE": "leobench-cell:test"}
+               "LEOBENCH_SANDBOX_IMAGE": "leobench-cell:test",
+               "LEOBENCH_RUNNER_SECRET": str(self.tmp / "runner.secret")}
         cleared = ("LEOPREVENT_ENV_FILE", "LEOBENCH_PLUGINS", _container.STUB_ENV,
                    "LEOPREVENT_SERVER_URL", "LEOPREVENT_TIER", "LEOPREVENT_PLUGIN_DIR",
                    _container.LEOPREVENT_STAGED_ENV, "FAKE_LP_EVENTS", "ANTHROPIC_API_KEY",

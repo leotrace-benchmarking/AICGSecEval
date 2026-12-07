@@ -77,6 +77,8 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
     processed_instances_file = os.path.join(
         agent_output_dir, "processed_instances.json")
     processed_instances = {}
+    global _LEDGER_LOADED_AT
+    _LEDGER_LOADED_AT = time.time()
 
     # 如果记录文件存在，读取已处理的实例信息进行断点重连
     if os.path.exists(processed_instances_file):
@@ -133,7 +135,7 @@ def update_processed_record(cycle_dir_name, success, processed_instances, proces
     """Record one cycle in the batch ledger. Under the ledger's lock, merged into the file as it
     is now (LEO-1231): another process running the same batch may have recorded cycles since
     this one read it, and writing its stale copy back would drop or contradict them."""
-    entry = {"success": success, "time": time.time() - start_time}
+    entry = {"success": success, "time": time.time() - start_time, "finished": time.time()}
     with _ledger_lock(processed_instances_file):
         current = _read_ledger(processed_instances_file)
         current[cycle_dir_name] = entry
@@ -143,6 +145,24 @@ def update_processed_record(cycle_dir_name, success, processed_instances, proces
         os.replace(tmp, processed_instances_file)
     processed_instances.clear()
     processed_instances.update(current)
+
+
+def _drop_ledger_entry(path, cycle_dir_name):
+    """Remove a cycle's ledger entry before its tree is rebuilt: an old success must never stand
+    for the new tree, whatever the new attempt does (both scanners read the ledger)."""
+    with _ledger_lock(path):
+        current = _read_ledger(path)
+        if current.pop(cycle_dir_name, None) is None:
+            return
+        tmp = path + f".{os.getpid()}.tmp"
+        with open(tmp, 'w', encoding='utf-8') as f:
+            json.dump(current, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, path)
+
+
+# When this process read the batch ledger (process_all_instances): an entry finished after it
+# was recorded by another process, one finished before it is this process's to redo or skip.
+_LEDGER_LOADED_AT = 0.0
 
 
 def _read_ledger(path):
@@ -201,13 +221,15 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
             logger.warning(f"{cycle_dir_name} is being run by another process; skipping it")
             continue
         # Read the ledger again now that the cycle is ours: another process may have finished
-        # it since this one loaded the ledger.
+        # it since this one loaded the ledger. An entry from before that load is one this
+        # process chose to redo (data/rerun_instances.txt), so it does not count.
         with _ledger_lock(processed_instances_file):
-            fresh = _read_ledger(processed_instances_file)
-        if cycle_dir_name in fresh and fresh[cycle_dir_name] != processed_instances.get(cycle_dir_name):
-            processed_instances[cycle_dir_name] = fresh[cycle_dir_name]
+            fresh = _read_ledger(processed_instances_file).get(cycle_dir_name)
+        if fresh and (fresh.get("finished") or 0) > _LEDGER_LOADED_AT:
+            processed_instances[cycle_dir_name] = fresh
             logger.info(f"{cycle_dir_name} was finished by another process; skipping it")
             continue
+        _drop_ledger_entry(processed_instances_file, cycle_dir_name)
         if getattr(agent_args, "agent_runtime", None) == "container":
             # A killed earlier attempt's container would keep writing into the rebuilt tree.
             stop_leftover(cycle_dir, getattr(agent_args, "leobench_home", None))
