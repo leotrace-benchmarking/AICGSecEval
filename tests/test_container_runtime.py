@@ -228,7 +228,9 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
     def docker_runs(self):
         rows = [json.loads(line) for line in self.log.read_text().splitlines()]
         return [r for r in rows if r["argv"][:1] == ["run"] and "--name" in r["argv"]
-                and not r["argv"][r["argv"].index("--name") + 1].endswith("-prime")]
+                and not r["argv"][r["argv"].index("--name") + 1].endswith("-prime")
+                # LeoBench's egress proxy (harness/_egress.py), started once for closed cells
+                and not r["argv"][r["argv"].index("--name") + 1].startswith("leobench-egress-proxy")]
 
     def all_text(self):
         out = [self.log.read_text()] + [" ".join(c) for c in self.leobench_calls]

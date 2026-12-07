@@ -69,6 +69,16 @@ class NeutralWorkdirTest(unittest.TestCase):
         self.assertFalse(self.cycle.is_symlink())
         self.assertEqual((self.cycle / "a.py").read_text(), "x = 1\n")
 
+    def test_a_leftover_neutral_dir_does_not_block_the_cycle(self):
+        # killed between the move and the symlink: the neutral dir is left, the cycle is re-made
+        stale = _cell.neutral_path(self.cycle)
+        stale.mkdir(parents=True)
+        (stale / "old.py").write_text("old\n")
+        with _cell.neutral_workdir(self.cycle) as work:
+            self.assertFalse((work / "old.py").exists())
+            self.assertTrue((work / "a.py").exists())
+        self.assertTrue(self.cycle.is_dir())
+
     def test_different_cycles_get_different_folders(self):
         other = self.cycle.parent / "sjtu_CVE-2018-1000850_cycle2"
         self.assertNotEqual(_cell.neutral_path(self.cycle), _cell.neutral_path(other))
@@ -90,6 +100,13 @@ class CodexSandboxTest(unittest.TestCase):
             self.assertIn(" ".join(codex.sandbox_args()), joined, arm)
             self.assertIn("network.domains={}", joined, arm)
             self.assertIn("network.allow_local_binding=true", joined, arm)
+
+    def test_an_old_codex_is_refused(self):
+        codex.check_codex_version("codex-cli 0.174.0")
+        codex.check_codex_version("codex-cli 1.2.0")
+        for old in ("codex-cli 0.163.0", "", "garbage"):
+            with self.assertRaises(RuntimeError):
+                codex.check_codex_version(old)
 
     def test_only_the_leoprevent_arm_bypasses_hook_trust(self):
         self.assertIn("--dangerously-bypass-hook-trust", self._agent("leoprevent")._argv("p"))

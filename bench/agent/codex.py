@@ -25,10 +25,22 @@ HOST_ARMS = ("raw", "leoprevent")
 
 # The sandbox every arm's shell commands run in (LEO-1231): workspace writes, Codex's network proxy
 # with no allowed domain, and loopback, which the leoprevent arm's Stop hook needs for the review
-# server. Before, only the leoprevent arm had network, and all of it. Needs Codex 0.174 or later
+# server. Loopback is all of it: a local proxy on the operator's machine would be a way out, so
+# the host runtime assumes none runs (the container runtime has no such gap). Before, only the leoprevent arm had network, and all of it. Needs Codex 0.174 or later
 # (features.network_proxy). Measured 2026-12-07: example.com blocked through the proxy and directly,
 # 127.0.0.1 reachable, workspace writable.
 SANDBOX_PROFILE = "leobench"
+MIN_CODEX = (0, 174)
+
+
+def check_codex_version(out):
+    """Refuse a host Codex older than MIN_CODEX: it may ignore the sandbox profile."""
+    import re
+    m = re.search(r"(\d+)\.(\d+)\.(\d+)", out or "")
+    if not m or (int(m.group(1)), int(m.group(2))) < MIN_CODEX:
+        raise RuntimeError(f"codex {(out or '').strip() or '?'}: the host runtime needs Codex "
+                           f"{MIN_CODEX[0]}.{MIN_CODEX[1]} or later for its sandbox profile "
+                           f"(network proxy, no domains)")
 
 
 def sandbox_args():
@@ -111,6 +123,8 @@ class CodexAgentBench(AgentBenchBase):
         if self._arm == "leoprevent" and not self._plugin_dir:
             raise RuntimeError("--arm leoprevent needs the LeoPrevent plugin directory; set "
                                "$LEOPREVENT_PLUGIN_DIR or pass --leoprevent_plugin_dir.")
+        v = subprocess.run(["codex", "--version"], capture_output=True, text=True)
+        check_codex_version(v.stdout)
         env = dict(os.environ)
         self._stage = tempfile.mkdtemp(prefix="asecodex-")
 

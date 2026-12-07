@@ -103,8 +103,14 @@ class neutral_workdir:
     def __enter__(self):
         restore_from_neutral(self.cycle)
         self.work.parent.mkdir(parents=True, exist_ok=True)
-        if self.work.exists() or self.work.is_symlink():
-            raise RuntimeError(f"neutral work dir already exists: {self.work}")
+        if self.work.is_symlink() or self.work.is_file():
+            raise RuntimeError(f"neutral work dir is not a folder: {self.work}")
+        if self.work.exists():
+            # Left by a run killed between moving the cycle here and linking it back (the cycle
+            # path was not a symlink, so restore_from_neutral had nothing to undo). It is a
+            # harness copy of a cycle that is being re-made from scratch now: drop it.
+            import shutil
+            shutil.rmtree(self.work)
         _move(self.cycle, self.work)
         os.symlink(self.work, self.cycle)
         return self.work
