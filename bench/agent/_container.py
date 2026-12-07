@@ -269,7 +269,10 @@ class ContainerRuntime:
         if stop:
             self.logger.error(f"LEOBENCH STOP: {stop}; ending the run, resume when fixed")
             raise SystemExit(STOP_EXIT_CODE)
-        return res.get("returncode") == 0
+        # Another model did the work (LEO-1231): not this model's cycle, so A.S.E must not file
+        # it as processed; a resume retries it. (An unreviewed cycle is filed on purpose, with
+        # its record marked invalid.)
+        return res.get("returncode") == 0 and res.get("status") != "model-fallback"
 
     def _field(self, res):
         """The record name of a plug-in arm: LeoBench's result names it (review_field)."""

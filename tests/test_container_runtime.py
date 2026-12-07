@@ -58,6 +58,10 @@ with open(os.environ["FAKE_DOCKER_LOG"], "a") as f:
                         "billed_keys": sorted(k for k in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY",
                                                           "ANTHROPIC_AUTH_TOKEN")
                                               if k in os.environ)}) + "\n")
+# LeoBench's egress proxy checks (`docker inspect -f ...`, `docker network inspect -f ...`):
+# a running proxy on an internal network.
+if "inspect" in argv and "-f" in argv:
+    print("true")
 # The LeoPrevent client log the plugin would write in the container ($FAKE_LP_EVENTS, JSON lines).
 events = os.environ.get("FAKE_LP_EVENTS")
 for i, a in enumerate(argv[:-1]):
@@ -249,7 +253,7 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertEqual(argv[argv.index("-w") + 1], str(repo))
         self.assertEqual(run["forwarded"], {"CLAUDE_CODE_OAUTH_TOKEN": True})
         self.assertNotIn("--dangerously-skip-permissions", joined)
-        self.assertIn("--allowedTools Read,Write,Edit,Grep --disallowedTools 'Bash(rm*)' "
+        self.assertIn("--allowedTools Read,Write,Edit,Grep --disallowedTools 'Bash(rm*),WebFetch,WebSearch' "
                       "--permission-mode acceptEdits --setting-sources=", joined)
         self.assertIn("--system-prompt", joined)
         self.assertIn(claude_code.ASE_SYSTEM_PROMPT, joined)
@@ -406,6 +410,22 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertFalse(rec["restored_original"])
         self.assertTrue(rec["committed"])
 
+    def test_a_model_fallback_cycle_is_not_filed(self):
+        # LEO-1231: another model did the work, so A.S.E must retry the cycle, not file it.
+        repo = make_cycle(self.tmp, "claude_code__claude_raw", "Capsa_CVE-2022-21675_cycle1")
+        rt = _container.ContainerRuntime("claude", "raw", repo, "m", LOG, leobench_home=LEOBENCH)
+        real = subprocess.run
+
+        def fake(cmd, *a, **kw):
+            if "--result" not in cmd:
+                return real(cmd, *a, **kw)
+            (repo / "app.py").write_text(GENERATED)
+            Path(cmd[cmd.index("--result") + 1]).write_text(json.dumps(
+                {"returncode": 0, "status": "model-fallback"}))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        with mock.patch.object(_container.subprocess, "run", fake):
+            self.assertFalse(rt.run("prompt", "app.py"))
+
     # --- claude_lp_sealed / codex_lp_sealed ----------------------------------------------------
 
     def test_claude_lp_sealed(self):
@@ -418,7 +438,7 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         argv, joined = run["argv"], " ".join(run["argv"])
         state = _cell.state_dir_for(repo)
         # raw_sealed's flags, unchanged, plus the plugin
-        self.assertIn("--allowedTools Read,Write,Edit,Grep --disallowedTools 'Bash(rm*)' "
+        self.assertIn("--allowedTools Read,Write,Edit,Grep --disallowedTools 'Bash(rm*),WebFetch,WebSearch' "
                       "--permission-mode acceptEdits --setting-sources= --plugin-dir /plugin",
                       joined)
         self.assertIn(claude_code.ASE_SYSTEM_PROMPT, joined)

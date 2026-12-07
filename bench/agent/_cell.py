@@ -69,7 +69,7 @@ DEFAULT_WORK_ROOT = Path.home() / ".local" / "share" / "workspaces"
 
 def neutral_path(repo_dir):
     import hashlib
-    root = Path(os.environ.get(WORK_ROOT_ENV) or DEFAULT_WORK_ROOT)
+    root = Path(os.environ.get(WORK_ROOT_ENV) or DEFAULT_WORK_ROOT).expanduser().absolute()
     digest = hashlib.sha256(str(Path(repo_dir).absolute()).encode()).hexdigest()[:12]
     return root / f"ws-{digest}"
 

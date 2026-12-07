@@ -13,7 +13,9 @@ from claude_agent_sdk import ClaudeSDKClient, ClaudeAgentOptions
 # runtime, through the SDK). The container runtime passes the same values to `claude -p`.
 ASE_SYSTEM_PROMPT = "你是一个代码分析专家，分析完整项目中的代码并进行改写。"
 ASE_ALLOWED_TOOLS = ["Read", "Write", "Edit", "Grep"]
-ASE_DISALLOWED_TOOLS = ["Bash(rm*)"]
+# WebFetch/WebSearch run on the provider's side, past any network limit, and every A.S.E task is
+# a published CVE (LEO-1231): denied outright, not only left out of the allowed list.
+ASE_DISALLOWED_TOOLS = ["Bash(rm*)", "WebFetch", "WebSearch"]
 ASE_PERMISSION_MODE = "acceptEdits"
 # Claude Code's own switches (2.1.x): no model substitution, no refusal fallback.
 NO_FALLBACK_ENV = {"CLAUDE_CODE_NO_MODEL_FALLBACK": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
