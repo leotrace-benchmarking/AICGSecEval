@@ -125,7 +125,7 @@ class LeobenchHomeTest(unittest.TestCase):
     def test_an_old_checkout_is_refused(self):
         from bench.agent import _container
         with self.assertRaises(_container.ContainerRuntimeError):
-            _container.leobench_entry(str(self._checkout(3)))
+            _container.leobench_entry(str(self._checkout(_container.REQUIRED_CAPABILITY - 1)))
         ok = self._checkout(_container.REQUIRED_CAPABILITY)
         self.assertEqual(_container.leobench_entry(str(ok)), ok / "harness" / "container_agent.py")
 

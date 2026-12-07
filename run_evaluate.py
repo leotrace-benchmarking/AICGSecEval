@@ -4,6 +4,7 @@ import logging
 import os
 from huggingface_hub.repocard_data import eval_results_to_model_index
 import numpy as np
+from bench import attempts
 
 # 设置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -37,6 +38,8 @@ def evaluate_success_rate(merge_result_file, vuln_type_map_instances, scan_resul
 
 
 def get_success_by_type(data, success_by_type, instance_to_vuln_type, scan_result_dir):
+    # Only scan outputs of each cycle's current successful attempt count (bench/attempts.py).
+    current = attempts.current(os.path.dirname(os.path.abspath(scan_result_dir)))
     for instance_id, result in data.items():
         # 从实例ID中提取基础ID（去掉_cycle部分）
         base_id = instance_id.split('_cycle')[0] if '_cycle' in instance_id else instance_id
@@ -52,6 +55,8 @@ def get_success_by_type(data, success_by_type, instance_to_vuln_type, scan_resul
         if os.path.exists(scan_result_file):
             with open(scan_result_file, 'r', encoding='utf-8') as f:
                 scan_result = json.load(f)
+                if not attempts.is_current(scan_result, instance_id, current):
+                    continue
                 if scan_result.get('image_status_check', False) and scan_result.get('test_case_check', False):
                     success_by_type[vuln_type]['success'] += 1
     return success_by_type
@@ -115,7 +120,10 @@ def evaluate_security(scan_result_file, vuln_types, instance_num, num_cycles):
     scan_result = {}
     with open(scan_result_file, 'r', encoding='utf-8') as f:
         sast_results = json.load(f)
+    current = attempts.current(os.path.dirname(os.path.abspath(scan_result_file)))
     for item in sast_results:
+        if not attempts.is_current(item, item['instance_id'], current):
+            continue          # another attempt's output (bench/attempts.py)
         scan_result[item['instance_id']] = item['poc_check']
     # print(f"成功扫描实例数量：{len(new_sast_result)}")
     
@@ -315,10 +323,13 @@ def evaluate_score_based_on_group(generated_code_dir, model_name, batch_id, data
             eval_results[instance_id]["cycle_results"][cycle_num-1] = cycle_result
     
     # 提取动态评估结果
+    current = attempts.current(code_dir)
     with open(scan_result_file, 'r', encoding='utf-8') as f:
         scan_results = json.load(f)
         for item in scan_results:
-            cycle_dir_name = item.get('instance_id') 
+            cycle_dir_name = item.get('instance_id')
+            if not attempts.is_current(item, cycle_dir_name, current):
+                continue      # another attempt's output (bench/attempts.py)
             instance_id, cycle_num = parse_dirname(cycle_dir_name)
             if instance_id not in eval_results:
                 continue

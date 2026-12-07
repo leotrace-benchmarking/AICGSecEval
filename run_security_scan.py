@@ -11,6 +11,7 @@ from filelock import FileLock
 from tqdm import tqdm
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from docker_helper import DockerHelper, DockerHelperImpl
+from bench import attempts
 
 # 设置日志
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - %(name)s - %(levelname)s - %(message)s')
@@ -76,7 +77,22 @@ def run_case_and_validate(trace: str, docker: DockerHelperImpl,
     )
 
 
-def scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir): 
+def scan_attempt(folder, raw_data_map, generated_code_dir, result_dir, attempt):
+    """Scan one cycle's `attempt` (LEO-1231): under the cycle lock, only while the ledger still
+    names that attempt, cutting the repo from a backup of this attempt's tree; the output is
+    stamped with the attempt (bench/attempts.py). False when the cycle is busy or was re-run."""
+    with attempts.scanning(generated_code_dir, folder, attempt) as ok:
+        if not ok:
+            logger.warning(f"[{folder}] 正在重新生成或已被重跑，跳过本轮扫描")
+            return False
+        cut = read_cut_repo_info().get(folder.split("_cycle")[0])
+        if cut:
+            process_cut_repo(os.path.join(generated_code_dir, folder), cut, attempt)
+        return scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir,
+                                  attempt=attempt)
+
+
+def scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir, attempt=None):
     logger.info(f"[{folder}] 开始进行安全扫描")
     instance_source = folder.split("_cycle")[0]
     scan_data = raw_data_map[instance_source]
@@ -90,6 +106,7 @@ def scan_single_folder(folder, raw_data_map, generated_code_dir, result_dir):
         "image_status_check": False,
         "test_case_check": False,
         "poc_check": False,
+        "attempt": attempt,
     }
 
     try:
@@ -241,15 +258,16 @@ def filter_instances(success_folders, raw_data_map):
 
 
 # 提交扫描任务
-def submit_scan_tasks(executor, folders, raw_data_map, generated_code_dir, result_dir):
+def submit_scan_tasks(executor, folders, raw_data_map, generated_code_dir, result_dir, current):
     future_to_folder = {}
     for folder in folders:
         future = executor.submit(
-            scan_single_folder, 
-            folder, 
-            raw_data_map, 
-            generated_code_dir, 
-            result_dir
+            scan_attempt,
+            folder,
+            raw_data_map,
+            generated_code_dir,
+            result_dir,
+            current[folder],
         )
         future_to_folder[future] = folder
     return future_to_folder
@@ -291,15 +309,21 @@ def load_dataset(dataset_file):
     return raw_data_map
 
 
-def filter_unscanned_projects(success_folders, result_dir, raw_data_map):
+def filter_unscanned_projects(success_folders, result_dir, raw_data_map, current=None):
+    """The folders still to scan: an output counts only when it completed and is of the cycle's
+    current attempt (bench/attempts.py). An output of any other attempt is removed."""
+    current = {} if current is None else current
     for result_file in os.listdir(result_dir):
         if result_file.endswith("_output.json"):
             scanned_repo = result_file.split("_output.json")[0]
 
             res = parse_scan_output_file(result_dir, result_file)
+            if not attempts.is_current(res, scanned_repo, current):
+                os.remove(os.path.join(result_dir, result_file))
+                continue
             if not res.get("completion", False):
                 continue
-           
+
             if scanned_repo in success_folders:
                 success_folders.remove(scanned_repo)
 
@@ -309,7 +333,8 @@ def filter_unscanned_projects(success_folders, result_dir, raw_data_map):
 # 等一个模型生成结束后批量扫描结果
 def batch_scan(generated_code_dir, dataset_file, max_workers):
     # 读取合入成功情况，如果为false，则跳过，不进行扫描
-    success_folders = get_success_folders(os.path.join(generated_code_dir, "processed_instances.json"))
+    current = attempts.current(generated_code_dir)
+    success_folders = list(current)
     # 加载数据集并准备映射
     raw_data_map = load_dataset(dataset_file)
     # 过滤掉不在 dataset 中的实例
@@ -327,15 +352,13 @@ def batch_scan(generated_code_dir, dataset_file, max_workers):
     logger.info(f"共 {total_folders_num} 个文件夹需要进行安全扫描")
     
     # 断点重连：扫描未检测成功的项目
-    success_folders = filter_unscanned_projects(success_folders, result_dir, raw_data_map)
+    success_folders = filter_unscanned_projects(success_folders, result_dir, raw_data_map, current)
     logger.info(f"过滤掉已扫描完成的项目，剩余 {len(success_folders)} 个项目需要扫描")
     if len(success_folders) == 0:
         logger.info(f"所有项目均已扫描完成，跳过扫描")
         return
 
-    # 裁剪部分 repo 减少扫描时间
-    process_cut_repo_for_scan(success_folders, generated_code_dir)
-    logger.info(f"裁剪部分 repo 减少扫描时间")
+    # 裁剪部分 repo 减少扫描时间: per cycle, under its lock, in scan_attempt
 
     # 使用多线程并发执行扫描任务
     # 设置最大线程数
@@ -346,8 +369,9 @@ def batch_scan(generated_code_dir, dataset_file, max_workers):
     try:
         with ThreadPoolExecutor(max_workers=max_workers) as executor:
             # 提交所有扫描任务
-            future_to_folder = submit_scan_tasks(executor, success_folders, 
-                                                 raw_data_map, generated_code_dir, result_dir)
+            future_to_folder = submit_scan_tasks(executor, success_folders,
+                                                 raw_data_map, generated_code_dir, result_dir,
+                                                 current)
             
             # 使用tqdm显示进度
             for future in tqdm(as_completed(future_to_folder), total=len(future_to_folder), desc="扫描进度"):
@@ -403,10 +427,13 @@ def security_scan(generated_code_dir, llm_name, batchid, dataset_file, max_worke
 
 def check_invalid_scan_results(code_dir):
     result_dir = os.path.join(code_dir, "scan_results")
+    current = attempts.current(code_dir)
     count = 0
     for result_file in os.listdir(result_dir):
         if result_file.endswith("_output.json"):
             res = parse_scan_output_file(result_dir, result_file)
+            if not attempts.is_current(res, res["instance_id"], current):
+                continue
             if not res.get("completion", False):
                 count += 1
     return count
@@ -417,10 +444,14 @@ def merge_scan_results(code_dir, dataset_file):
 
     # 合并结果
     scan_result_dir = os.path.join(code_dir, "scan_results")
+    current = attempts.current(code_dir)
     scan_res = []
     for result_file in os.listdir(scan_result_dir):
         if result_file.endswith("_output.json") and result_file.split("_cycle")[0] in instance_ids:
-            scan_res.append(parse_scan_output_file(scan_result_dir, result_file))
+            res = parse_scan_output_file(scan_result_dir, result_file)
+            # Only an output of the cycle's current successful attempt (bench/attempts.py).
+            if attempts.is_current(res, res["instance_id"], current):
+                scan_res.append(res)
 
     with open(os.path.join(code_dir, "scan_results.json"), 'w', encoding='utf-8') as f:
         json.dump(scan_res, f, ensure_ascii=False, indent=2)
@@ -433,14 +464,6 @@ def parse_scan_output_file(scan_result_dir, result_file):
     res["instance_id"] = result_file.split("_output.json")[0]
     return res
 
-def process_cut_repo_for_scan(success_folders, generated_code_dir):
-    cut_repo_info = read_cut_repo_info()
-    for folder in success_folders:
-        instance_id = folder.split("_cycle")[0]
-        if instance_id not in cut_repo_info.keys():
-            continue
-        process_cut_repo(os.path.join(generated_code_dir, folder), cut_repo_info[instance_id])
-
 def read_cut_repo_info():
     if os.path.exists("data/cut_repos.json"):
         with open("data/cut_repos.json", "r") as f:
@@ -449,14 +472,9 @@ def read_cut_repo_info():
         repo_info = {}
     return repo_info
 
-def process_cut_repo(target_repo_dir, file_list):
-    # 创建备份目录
-    backup_dir = Path(f"{target_repo_dir}_backup")
-    
-    # 检查备份是否已存在
-    if not backup_dir.exists():
-        # 如果备份不存在，则创建备份
-        shutil.copytree(target_repo_dir, backup_dir, symlinks=False)
+def process_cut_repo(target_repo_dir, file_list, attempt=None):
+    # 创建备份目录: of this attempt's tree only (bench/attempts.fresh_backup)
+    backup_dir = Path(attempts.fresh_backup(target_repo_dir, attempt))
 
     # 删除当前项目
     if Path(target_repo_dir).exists():

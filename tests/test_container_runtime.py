@@ -275,8 +275,9 @@ class ContainerRuntimeFakeDocker(unittest.TestCase):
         self.assertTrue(ok)
         (run,) = self.docker_runs()
         argv, joined = run["argv"], " ".join(run["argv"])
-        self.assertIn(f"{self.nl(repo)}:{self.nl(repo)}", argv)                  # same absolute path
-        self.assertEqual(argv[argv.index("-w") + 1], str(self.nl(repo)))
+        self.assertIn(f"{self.nl(repo)}:/work", argv)              # a fixed container path
+        self.assertEqual(argv[argv.index("-w") + 1], "/work")
+        self.assertNotIn(str(self.nl(repo)), argv[-1])             # no host path in a command
         self.assertEqual(run["forwarded"], {"CLAUDE_CODE_OAUTH_TOKEN": True})
         self.assertNotIn("--dangerously-skip-permissions", joined)
         self.assertIn("--allowedTools Read,Write,Edit,Grep --disallowedTools 'Bash(rm*),WebFetch,WebSearch' "

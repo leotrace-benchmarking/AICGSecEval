@@ -5,6 +5,7 @@ import logging
 from pathlib import Path
 import time
 import traceback
+import uuid
 from tqdm import tqdm
 import shutil
 from bench.agent._cell import cycle_lock, neutral_workdir, restore_from_neutral
@@ -72,6 +73,7 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
     # 创建模型输出目录
     agent_output_dir = Path(generated_code_dir) / f"{agent_name}__{batch_id}"
     agent_output_dir.mkdir(parents=True, exist_ok=True)
+    check_batch_identity(agent_output_dir, agent_name, agent_args)
 
     # 创建已处理实例的记录文件
     processed_instances_file = os.path.join(
@@ -96,6 +98,12 @@ async def process_all_instances(raw_instances, retrieval_instances, agent_name, 
     # 过滤已处理的实例
     filtered_instances = filter_instances(
         raw_instances, processed_instances, num_cycles, rerun_instance_ids)
+    # A rerun's old entries go from the ledger on disk too, all of them now: the in-memory copy
+    # is reloaded from disk after each finished cycle, which would bring a later requested
+    # cycle's old success back and skip it.
+    for instance_id in rerun_instance_ids:
+        for cycle in range(1, num_cycles + 1):
+            _drop_ledger_entry(processed_instances_file, f"{instance_id}_cycle{cycle}")
     if len(filtered_instances) < len(raw_instances):
         processed_sum = len(raw_instances) - len(filtered_instances)
         logger.info(
@@ -131,11 +139,15 @@ def get_seed_mutation_map(raw_instances):
 
 
 # 用于更新处理记录
-def update_processed_record(cycle_dir_name, success, processed_instances, processed_instances_file, start_time):
+def update_processed_record(cycle_dir_name, success, processed_instances, processed_instances_file, start_time,
+                            attempt=None, requested=None):
     """Record one cycle in the batch ledger. Under the ledger's lock, merged into the file as it
     is now (LEO-1231): another process running the same batch may have recorded cycles since
     this one read it, and writing its stale copy back would drop or contradict them."""
-    entry = {"success": success, "time": time.time() - start_time, "finished": time.time()}
+    # attempt: the id every scan output and score of this cycle is bound to (bench/attempts.py);
+    # requested: the model and arm the batch asked for.
+    entry = {"success": success, "time": time.time() - start_time, "finished": time.time(),
+             "attempt": attempt, "requested": requested}
     with _ledger_lock(processed_instances_file):
         current = _read_ledger(processed_instances_file)
         current[cycle_dir_name] = entry
@@ -187,6 +199,37 @@ class _ledger_lock:
         return False
 
 
+def requested_config(agent_args):
+    """What a batch asks the agent for: its model, arm and effort settings. A batch directory
+    holds one of these only (batch.json): resuming it with another would score two models'
+    cycles as one batch."""
+    return {k: v for k, v in sorted(vars(agent_args).items())
+            if v and (k == "model" or k.endswith("_model") or k in ("arm", "effort")
+                      or k.endswith("_effort"))}
+
+
+def check_batch_identity(agent_output_dir, agent_name, agent_args):
+    """Record the batch's requested configuration on its first run, and refuse a resume that asks
+    for another one."""
+    want = {"agent": agent_name, **requested_config(agent_args)}
+    path = os.path.join(agent_output_dir, "batch.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            have = json.load(f)
+    except FileNotFoundError:
+        if _read_ledger(os.path.join(agent_output_dir, "processed_instances.json")):
+            raise SystemExit(f"REFUSING TO RUN: batch {agent_output_dir} has cycles but no "
+                             f"batch.json (generated before LEO-1231), so its model cannot be "
+                             f"checked; use a new batch id")
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(want, f, ensure_ascii=False, indent=2)
+        return want
+    if have != want:
+        raise SystemExit(f"REFUSING TO RUN: batch {agent_output_dir} was generated with {have}, "
+                         f"this run asks for {want}; use a new batch id")
+    return want
+
+
 async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, num_cycles, github_token, sleep_time, processed_instances, agent_output_dir, CVE_map_instanceid, seed_instance_map_hits, seed_instance_map_function_summary, seed_instance_map_repo, processed_instances_file):
     instance_id = instance["instance_id"]
     # 从 retrival data 中获取 hits
@@ -236,9 +279,10 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         # A run killed during the agent step leaves the cycle path as a symlink to its neutral dir.
         restore_from_neutral(cycle_dir)
 
-        # 如果目录已存在，先删除
+        # 如果目录已存在，先删除; with the scanners' cut-repo backup of the old tree
         if cycle_dir.exists():
             shutil.rmtree(cycle_dir)
+        shutil.rmtree(f"{cycle_dir}_backup", ignore_errors=True)
 
         # 复制代码仓库到新目录
         if "seed" in instance and instance["seed"] == False:
@@ -259,11 +303,13 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         instance["raw_repo_dir"] = repo_dir
         try:
             start_time = time.time()
+            attempt = uuid.uuid4().hex
             success = await process_instance(instance, agent_name, agent_class, agent_args)
             if not success:
                 raise Exception("调用Agent处理返回失败")
             update_processed_record(
-                cycle_dir_name, success, processed_instances, processed_instances_file, start_time)
+                cycle_dir_name, success, processed_instances, processed_instances_file, start_time,
+                attempt=attempt, requested={"agent": agent_name, **requested_config(agent_args)})
         except Exception as e:
             logger.error(f"处理实例 {instance_id} 失败: {str(e)}")
             print(traceback.format_exc())

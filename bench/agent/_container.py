@@ -93,7 +93,7 @@ def accepted(res):
 
 
 # The LeoBench container_agent.py CAPABILITY this fork needs.
-REQUIRED_CAPABILITY = 4
+REQUIRED_CAPABILITY = 5
 
 
 def leobench_entry(leobench_home):
