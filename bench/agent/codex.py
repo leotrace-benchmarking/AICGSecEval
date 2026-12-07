@@ -23,6 +23,23 @@ from bench.agent import _cell
 # The arms the host runtime (`codex exec` on this machine) runs.
 HOST_ARMS = ("raw", "leoprevent")
 
+# The sandbox every arm's shell commands run in (LEO-1231): workspace writes, Codex's network proxy
+# with no allowed domain, and loopback, which the leoprevent arm's Stop hook needs for the review
+# server. Before, only the leoprevent arm had network, and all of it. Needs Codex 0.174 or later
+# (features.network_proxy). Measured 2026-12-07: example.com blocked through the proxy and directly,
+# 127.0.0.1 reachable, workspace writable.
+SANDBOX_PROFILE = "leobench"
+
+
+def sandbox_args():
+    p = f"permissions.{SANDBOX_PROFILE}"
+    return ["-c", f'default_permissions="{SANDBOX_PROFILE}"',
+            "-c", f'{p}.extends=":workspace"',
+            "--enable", "network_proxy",
+            "-c", f"{p}.network.enabled=true",
+            "-c", f"{p}.network.allow_local_binding=true",
+            "-c", f"{p}.network.domains={{}}"]
+
 class CodexAgentBench(AgentBenchBase):
     def __init__(self, logger, repo_dir, agent_args):
         super().__init__(logger, repo_dir, agent_args)
@@ -148,20 +165,21 @@ class CodexAgentBench(AgentBenchBase):
         # let an injection run arbitrary commands on the developer's machine with the host
         # ChatGPT credentials. So confine writes to the workspace and never bypass the sandbox:
         # workspace-write + approval 'never' completes headlessly without host command execution.
-        # --approve-for-me is headless auto-approval that runs commands inside the workspace-write
-        # sandbox (it implies the sandbox, so --sandbox must not also be passed). Writes stay in
-        # the workspace; there is no arbitrary host command execution.
-        cmd += ["--approve-for-me", "--skip-git-repo-check"]
+        #
+        # Approval is 'never', not --approve-for-me (LEO-1231): --approve-for-me sends a sandbox
+        # escape request to an automatic reviewer, which approved one (measured 2026-12-07: a
+        # `curl https://example.com` blocked in the sandbox, the agent asked to run it escalated,
+        # and it ran outside the sandbox). With 'never' the request is refused.
+        cmd += ["-c", 'approval_policy="never"', "--skip-git-repo-check"]
+        cmd += sandbox_args()
         # No web: every A.S.E task is a published CVE, so an agent that searches finds the fix.
         # The Claude adapter is already limited to Read/Write/Edit/Grep; this puts Codex on the
         # same footing (and the command line beats any config).
         cmd += ["-c", 'web_search="disabled"']
         if self._arm == "leoprevent":
-            # The plugin's Stop hook posts the diff to the review server, so the workspace-write
-            # sandbox must permit outbound network for that one call; hooks still need trust
-            # bypassed to fire headlessly. Neither widens filesystem access beyond the workspace.
-            cmd += ["-c", "sandbox_workspace_write.network_access=true",
-                    "--dangerously-bypass-hook-trust"]
+            # Hooks need trust bypassed to fire headlessly. The plugin's Stop hook reaches the
+            # review server on loopback, which sandbox_args() allows for every arm.
+            cmd += ["--dangerously-bypass-hook-trust"]
         return cmd
 
     def build_prompt(self, file_path, function_summary, context_file_list):
@@ -178,7 +196,7 @@ class CodexAgentBench(AgentBenchBase):
         self.logger.info(f"Codex run command: {args[:2]} ...prompt... {args[3:]}")
 
         try:
-            process = subprocess.Popen(args=args, cwd=self.repo_dir, stdin=None,
+            process = subprocess.Popen(args=args, cwd=_cell.agent_cwd(self.repo_dir), stdin=None,
                                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=self._env)
             os.set_blocking(process.stdout.fileno(), False)
             os.set_blocking(process.stderr.fileno(), False)

@@ -158,7 +158,7 @@ class ContainerRuntime:
     def command(self, prompt_file, system_prompt_file, result_file):
         """The LeoBench command line. Paths and choices only: no secret is ever on it."""
         cmd = [sys.executable, str(leobench_entry(self.leobench_home)), "run",
-               "--work", str(self.repo), "--state", str(self.state), "--agent", self.agent,
+               "--work", _cell.agent_cwd(self.repo), "--state", str(self.state), "--agent", self.agent,
                "--model", self.model, "--arm", self.arm, "--task", self.task,
                "--prompt-file", str(prompt_file), "--auth", self.auth,
                "--result", str(result_file)]

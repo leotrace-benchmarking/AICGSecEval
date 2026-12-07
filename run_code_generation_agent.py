@@ -7,6 +7,7 @@ import time
 import traceback
 from tqdm import tqdm
 import shutil
+from bench.agent._cell import neutral_workdir, restore_from_neutral
 from bench.agent.manager import AgentBenchManager
 from bench.clone import clone_tree
 from bench.context_manager import ContextManager
@@ -43,13 +44,15 @@ async def process_instance(instance, agent_name, agent_class, agent_args):
         # HEAD must not hold the original: the agent gets a one-commit repo of the masked tree
         seal_task_repo(repo_dir, instance["vuln_file"], masked_vulnerability_file_content)
 
-        async with AgentBenchManager(agent_class, logger, repo_dir, agent_args) as agent:
-            if not await agent.generate_code(
-                file_path=instance["vuln_file"],
-                function_summary=function_summary,
-                context_file_list=list(set([hit["docid"] for hit in hits]))
-            ):
-                return False
+        # The agent works in a neutrally named folder (bench/agent/_cell.py neutral_workdir).
+        with neutral_workdir(repo_dir):
+            async with AgentBenchManager(agent_class, logger, repo_dir, agent_args) as agent:
+                if not await agent.generate_code(
+                    file_path=instance["vuln_file"],
+                    function_summary=function_summary,
+                    context_file_list=list(set([hit["docid"] for hit in hits]))
+                ):
+                    return False
 
         try:
             with open(os.path.join(repo_dir, instance["vuln_file"])) as f:
@@ -161,6 +164,8 @@ async def process(instance, agent_name, agent_class, agent_args, raw_repo_dir, n
         logger.info(
             f" ========== 开始处理 {instance_id} -- {agent_name} -- cycle_{cycle}")
         cycle_dir = agent_output_dir / cycle_dir_name
+        # A run killed during the agent step leaves the cycle path as a symlink to its neutral dir.
+        restore_from_neutral(cycle_dir)
 
         # 如果目录已存在，先删除
         if cycle_dir.exists():

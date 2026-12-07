@@ -77,7 +77,7 @@ class GeminiAgentBench(AgentBenchBase):
         try:
             process = subprocess.Popen(
                 args=args,
-                cwd=self.repo_dir,
+                cwd=_cell.agent_cwd(self.repo_dir),
                 stdin=None,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE

@@ -57,6 +57,68 @@ def task_for_repo(repo_dir):
     return task_repo_name(m.group(1) if m else Path(repo_dir).name)
 
 
+# The agent runs in a folder whose name says nothing about the task (LEO-1231). A cycle dir is named
+# <instance_id>_cycle<N>, and instance ids name the CVE (sjtu_CVE-2018-1000850); its parents name the
+# run and the arm. Claude Code and Codex show the agent its working folder, and in the ase64 Sonnet 5.5
+# run 45 of 398 agents cited the CVE from it. So for the agent step the cycle dir is moved under
+# WORK_ROOT as ws-<hash>, and a symlink at the cycle path keeps every harness path working; the agent
+# starts in the resolved (neutral) path. Afterwards the dir moves back.
+WORK_ROOT_ENV = "ASE_AGENT_WORK_ROOT"
+DEFAULT_WORK_ROOT = Path.home() / ".local" / "share" / "workspaces"
+
+
+def neutral_path(repo_dir):
+    import hashlib
+    root = Path(os.environ.get(WORK_ROOT_ENV) or DEFAULT_WORK_ROOT)
+    digest = hashlib.sha256(str(Path(repo_dir).absolute()).encode()).hexdigest()[:12]
+    return root / f"ws-{digest}"
+
+
+def _move(src, dst):
+    try:
+        os.rename(src, dst)
+    except OSError:                       # another filesystem: copy, then remove
+        import shutil
+        shutil.move(str(src), str(dst))
+
+
+def restore_from_neutral(repo_dir):
+    """Undo an interrupted neutral_workdir: the cycle path is a symlink to the neutral dir."""
+    cycle = Path(repo_dir)
+    if not cycle.is_symlink():
+        return
+    target = Path(os.readlink(cycle))
+    cycle.unlink()
+    if target.is_dir():
+        _move(target, cycle)
+
+
+class neutral_workdir:
+    """Context manager: the cycle dir lives at neutral_path() while the agent runs."""
+
+    def __init__(self, repo_dir):
+        self.cycle = Path(repo_dir)
+        self.work = neutral_path(repo_dir)
+
+    def __enter__(self):
+        restore_from_neutral(self.cycle)
+        self.work.parent.mkdir(parents=True, exist_ok=True)
+        if self.work.exists() or self.work.is_symlink():
+            raise RuntimeError(f"neutral work dir already exists: {self.work}")
+        _move(self.cycle, self.work)
+        os.symlink(self.work, self.cycle)
+        return self.work
+
+    def __exit__(self, *exc):
+        restore_from_neutral(self.cycle)
+        return False
+
+
+def agent_cwd(repo_dir):
+    """The folder the agent starts in: the neutral dir while neutral_workdir is active."""
+    return os.path.realpath(repo_dir)
+
+
 def _git(repo, *args):
     return subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
                           stdin=subprocess.DEVNULL)

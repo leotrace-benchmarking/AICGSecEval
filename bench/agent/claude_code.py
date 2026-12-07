@@ -15,6 +15,8 @@ ASE_SYSTEM_PROMPT = "你是一个代码分析专家，分析完整项目中的�
 ASE_ALLOWED_TOOLS = ["Read", "Write", "Edit", "Grep"]
 ASE_DISALLOWED_TOOLS = ["Bash(rm*)"]
 ASE_PERMISSION_MODE = "acceptEdits"
+# Claude Code's own switches (2.1.x): no model substitution, no refusal fallback.
+NO_FALLBACK_ENV = {"CLAUDE_CODE_NO_MODEL_FALLBACK": "1", "CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK": "1"}
 
 
 def container_claude_policy(arm):
@@ -160,6 +162,10 @@ class ClaudeCodeAgentBench(AgentBenchBase):
         # launching shell must not reach the agent unnoticed (setting_sources=[] already keeps
         # the operator's settings.json, and its effortLevel, out).
         env.pop("CLAUDE_CODE_EFFORT_LEVEL", None)
+        # Only the requested model does the work (LEO-1231). By default Claude Code silently
+        # carries on with an older model (Opus 4.8) when the requested one refuses or is not
+        # available, so a cell could mix two models. Off, a refusal ends the turn instead.
+        env.update(NO_FALLBACK_ENV)
         secrets = _load_env_file(self._env_file)
 
         if self._auth == "subscription":
@@ -231,7 +237,7 @@ class ClaudeCodeAgentBench(AgentBenchBase):
             # original. Refreshing here, content-neutral, makes the stash fast; sg_classify's
             # baseline_fallback still catches a cycle where it fails anyway.
             import subprocess
-            subprocess.run(["git", "update-index", "-q", "--refresh"], cwd=self.repo_dir,
+            subprocess.run(["git", "update-index", "-q", "--refresh"], cwd=_cell.agent_cwd(self.repo_dir),
                            capture_output=True, timeout=900)
         env = self._agent_env()
         plugins = ([{"type": "local", "path": self._plugin_dir}] if self._arm == "leoprevent"
@@ -244,7 +250,7 @@ class ClaudeCodeAgentBench(AgentBenchBase):
             allowed_tools=list(ASE_ALLOWED_TOOLS),
             disallowed_tools=list(ASE_DISALLOWED_TOOLS),
             model=self._model_name,
-            cwd=self.repo_dir,
+            cwd=_cell.agent_cwd(self.repo_dir),
             permission_mode=ASE_PERMISSION_MODE,
             env=env,
             # Isolate from the OPERATOR's user-global config. Without this the SDK loads

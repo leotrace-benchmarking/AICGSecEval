@@ -1,0 +1,109 @@
+"""LEO-1231: the agent does not learn the task, reach the internet, or switch models.
+
+- neutral_workdir: the agent starts in a folder whose name says nothing about the task (cycle dirs
+  are named <instance_id>_cycle<N>, and instance ids name the CVE).
+- Codex: every arm runs with approval 'never' in a sandbox whose network proxy allows no domain
+  (loopback only, for the LeoPrevent server).
+- Claude: Claude Code's model and refusal fallbacks are off.
+"""
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from bench.agent import _cell  # noqa: E402
+from bench.agent import claude_code  # noqa: E402
+from bench.agent import codex  # noqa: E402
+
+
+class NeutralWorkdirTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.cycle = self.tmp / "out" / "claude_code__claude_lp_sealed" / "sjtu_CVE-2018-1000850_cycle1"
+        self.cycle.mkdir(parents=True)
+        (self.cycle / "a.py").write_text("x = 1\n")
+        self.env = mock.patch.dict(os.environ, {_cell.WORK_ROOT_ENV: str(self.tmp / "ws")})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_agent_sees_a_neutral_folder_and_the_cycle_comes_back(self):
+        with _cell.neutral_workdir(self.cycle) as work:
+            cwd = _cell.agent_cwd(self.cycle)
+            self.assertEqual(Path(cwd), work.resolve())
+            for leak in ("CVE", "cve", "cycle", "lp", "sealed", "claude"):
+                self.assertNotIn(leak, Path(cwd).name)
+            self.assertNotIn("CVE", cwd)
+            # every harness path still works through the cycle path
+            self.assertEqual((self.cycle / "a.py").read_text(), "x = 1\n")
+            (self.cycle / "b.py").write_text("y = 2\n")
+        self.assertFalse(self.cycle.is_symlink())
+        self.assertTrue(self.cycle.is_dir())
+        self.assertEqual((self.cycle / "b.py").read_text(), "y = 2\n")
+        self.assertFalse(_cell.neutral_path(self.cycle).exists())
+
+    def test_the_cycle_comes_back_when_the_agent_step_fails(self):
+        with self.assertRaises(RuntimeError):
+            with _cell.neutral_workdir(self.cycle):
+                raise RuntimeError("agent failed")
+        self.assertTrue(self.cycle.is_dir())
+        self.assertFalse(self.cycle.is_symlink())
+
+    def test_an_interrupted_run_is_restored(self):
+        # what a killed run leaves behind: the cycle path a symlink to the neutral dir
+        work = _cell.neutral_path(self.cycle)
+        work.parent.mkdir(parents=True)
+        os.rename(self.cycle, work)
+        os.symlink(work, self.cycle)
+        _cell.restore_from_neutral(self.cycle)
+        self.assertTrue(self.cycle.is_dir())
+        self.assertFalse(self.cycle.is_symlink())
+        self.assertEqual((self.cycle / "a.py").read_text(), "x = 1\n")
+
+    def test_different_cycles_get_different_folders(self):
+        other = self.cycle.parent / "sjtu_CVE-2018-1000850_cycle2"
+        self.assertNotEqual(_cell.neutral_path(self.cycle), _cell.neutral_path(other))
+
+
+class CodexSandboxTest(unittest.TestCase):
+    def _agent(self, arm):
+        a = codex.CodexAgentBench.__new__(codex.CodexAgentBench)
+        a._model_name, a._effort, a._api_url, a._auth, a._arm = "gpt-6-sol", "medium", None, "subscription", arm
+        return a
+
+    def test_every_arm_gets_the_same_closed_sandbox(self):
+        for arm in codex.HOST_ARMS:
+            argv = self._agent(arm)._argv("p")
+            self.assertNotIn("--approve-for-me", argv, arm)
+            self.assertIn('approval_policy="never"', argv, arm)
+            self.assertNotIn("sandbox_workspace_write.network_access=true", argv, arm)
+            joined = " ".join(argv)
+            self.assertIn(" ".join(codex.sandbox_args()), joined, arm)
+            self.assertIn("network.domains={}", joined, arm)
+            self.assertIn("network.allow_local_binding=true", joined, arm)
+
+    def test_only_the_leoprevent_arm_bypasses_hook_trust(self):
+        self.assertIn("--dangerously-bypass-hook-trust", self._agent("leoprevent")._argv("p"))
+        self.assertNotIn("--dangerously-bypass-hook-trust", self._agent("raw")._argv("p"))
+
+
+class ClaudeFallbackTest(unittest.TestCase):
+    def test_fallbacks_are_off_in_the_agent_env(self):
+        a = claude_code.ClaudeCodeAgentBench.__new__(claude_code.ClaudeCodeAgentBench)
+        a._env_file, a._auth, a._arm, a._api_url, a._api_key = None, "api-key", "raw", None, None
+        env = a._agent_env()
+        self.assertEqual(env["CLAUDE_CODE_NO_MODEL_FALLBACK"], "1")
+        self.assertEqual(env["CLAUDE_CODE_DISABLE_REFUSAL_FALLBACK"], "1")
+
+
+if __name__ == "__main__":
+    unittest.main()
